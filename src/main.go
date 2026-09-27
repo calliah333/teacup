@@ -1,0 +1,277 @@
+package main
+
+import (
+	_ "embed"
+	"encoding/base32"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	apiVersion = 1
+
+	defaultHashLength = 13 // base32 characters (~65 bits); override with HASH_LENGTH
+	shortCodeLength   = 13 // base32 characters
+
+	// Bounds for HASH_LENGTH. Below the minimum the ID space is small enough
+	// that collision retries could spin; 64 characters is 320 bits.
+	minHashLength = 4
+	maxHashLength = 64
+
+	// Multipart parts above this size are spooled to temporary files.
+	multipartMemory = 32 << 20
+	// Cap on JSON request bodies (login, shorten).
+	maxJSONBody = 64 << 10
+	// Allowance for multipart boundaries, part headers and form fields.
+	multipartOverhead = 1 << 20
+
+	// Upper bound for max_views on uploads and pastes.
+	maxViewsLimit = 1000
+
+	downloadCSP = "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'"
+)
+
+// Types that are safe to render inline: raster images and plain text.
+// Everything else, including SVG and HTML, is served as an attachment.
+var inlineContentTypes = map[string]bool{
+	"image/png":  true,
+	"image/jpeg": true,
+	"image/gif":  true,
+	"image/webp": true,
+	"image/avif": true,
+	"text/plain": true,
+}
+
+var idEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+
+//go:embed index.html
+var indexHTML string
+
+var indexTmpl = template.Must(template.New("index").Parse(indexHTML))
+
+type Server struct {
+	uploadDir  string
+	cfg        Config
+	files      *store[FileRecord]
+	urls       *store[URLRecord]
+	sessions   map[string]time.Time
+	sessionsMu sync.RWMutex
+	tempAuth   map[string]tempCredential
+	// usedBytes is the size of all stored files plus uploads in progress,
+	// checked against MAX_STORAGE_MB.
+	storageMu sync.Mutex
+	usedBytes int64
+}
+
+func NewServer(uploadDir string, cfg Config) (*Server, error) {
+	cfg.Username = strings.TrimSpace(cfg.Username)
+	cfg.Password = strings.TrimSpace(cfg.Password)
+
+	s := &Server{
+		uploadDir: uploadDir,
+		cfg:       cfg,
+		sessions:  make(map[string]time.Time),
+		tempAuth:  make(map[string]tempCredential),
+	}
+	var err error
+	s.files, err = openStore(filepath.Join(uploadDir, "files.json"), s.prepareFile, func(f FileRecord) {
+		s.removeFile(f)
+		log.Printf("Deleted expired file: %s (%s)", f.Filename, f.Hash)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to load files: %w", err)
+	}
+	s.urls, err = openStore(filepath.Join(uploadDir, "urls.json"), nil, func(u URLRecord) {
+		log.Printf("Expired URL: %s (%s)", u.OriginalURL, u.ShortCode)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to load URLs: %w", err)
+	}
+
+	go s.cleanupSessions()
+	return s, nil
+}
+
+func (s *Server) indexHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		s.downloadHandler(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/html")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+	indexTmpl.Execute(w, nil)
+}
+
+func (s *Server) capabilitiesHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var maxTTLSeconds *int64 // null means no maximum
+	if s.cfg.MaxTTL > 0 {
+		secs := int64(s.cfg.MaxTTL / time.Second)
+		maxTTLSeconds = &secs
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "max-age=60")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"apiVersion":         apiVersion,
+		"maxFileSizeBytes":   s.cfg.MaxFileSize,
+		"maxFilesPerRequest": s.cfg.MaxFilesPerRequest,
+		"defaultTtlSeconds":  int64(s.cfg.DefaultTTL / time.Second),
+		"maxTtlSeconds":      maxTTLSeconds,
+		"permanentAllowed":   s.cfg.AllowPermanent,
+		"uploadFields":       []string{"file", "files"},
+		"maxStorageBytes":    s.maxStorageBytes(),
+		"maxViewsLimit":      maxViewsLimit,
+	})
+}
+
+// maxStorageBytes is MAX_STORAGE_MB in bytes for API responses; null means
+// no cap.
+func (s *Server) maxStorageBytes() *int64 {
+	if s.cfg.MaxStorage <= 0 {
+		return nil
+	}
+	return &s.cfg.MaxStorage
+}
+
+// statsHandler summarises what is stored: counts, bytes used against
+// MAX_STORAGE_MB, and when the next file or link expires.
+func (s *Server) statsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var files, pastes int
+	var bytesUsed int64
+	var next time.Time
+	soonest := func(at time.Time) {
+		if !at.IsZero() && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+	}
+	for _, rec := range s.files.list() {
+		if rec.Paste {
+			pastes++
+		} else {
+			files++
+		}
+		bytesUsed += rec.Size
+		soonest(rec.expiry())
+	}
+	urls := s.urls.list()
+	for _, u := range urls {
+		soonest(u.expiry())
+	}
+	var nextExpiry *time.Time // null when nothing expires
+	if !next.IsZero() {
+		nextExpiry = &next
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":           true,
+		"files":             files,
+		"pastes":            pastes,
+		"urls":              len(urls),
+		"bytes_used":        bytesUsed,
+		"max_storage_bytes": s.maxStorageBytes(),
+		"next_expiry":       nextExpiry,
+	})
+}
+
+// isHTTPS reports whether the client connected over HTTPS, directly or via
+// a TLS-terminating proxy that sets X-Forwarded-Proto.
+func isHTTPS(r *http.Request) bool {
+	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+}
+
+func absoluteURL(r *http.Request, path string) string {
+	scheme := "http"
+	if isHTTPS(r) {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + path
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", s.indexHandler)
+	mux.HandleFunc("/s/{code}", s.redirectHandler)
+	mux.HandleFunc("/p/{hash}", s.pasteViewHandler)
+	mux.HandleFunc("/d/{hash}", s.deletionHandler)
+	mux.HandleFunc("/upload", s.requireUploadAuth(s.uploadHandler))
+	mux.HandleFunc("/paste", s.requireUploadAuth(s.pasteHandler))
+	// The rest of the path names the paste, so `curl -T main.go host/paste/`
+	// works; an empty name means the default.
+	mux.HandleFunc("/paste/{filename...}", s.requireUploadAuth(s.pasteHandler))
+	mux.HandleFunc("/api/upload", s.chibisafeUploadHandler)
+	mux.HandleFunc("/api/curl-credentials", s.requireAuth(s.curlCredentialsHandler))
+	mux.HandleFunc("/shorten", s.requireAuth(s.shortenHandler))
+	mux.HandleFunc("/login", s.loginHandler)
+	mux.HandleFunc("/logout", s.logoutHandler)
+	mux.HandleFunc("/check-auth", s.checkAuthHandler)
+	mux.HandleFunc("/api/capabilities", s.capabilitiesHandler)
+	mux.HandleFunc("/api/files", s.requireAuth(s.listFilesHandler))
+	mux.HandleFunc("/api/stats", s.requireAuth(s.statsHandler))
+	mux.HandleFunc("/api/urls", s.requireAuth(s.listURLsHandler))
+	mux.HandleFunc("/api/files/{hash}", s.requireAuth(s.fileHandler))
+	mux.HandleFunc("/api/urls/{code}", s.requireAuth(s.deleteURLHandler))
+	return mux
+}
+
+func main() {
+	cfg, err := loadConfig(".env")
+	if err != nil {
+		log.Fatal("Failed to load config: ", err)
+	}
+
+	log.Printf("Loaded config: USERNAME=%s, PORT=%s", cfg.Username, cfg.Port)
+	log.Printf("File size limit: %d MB, max %d files per request", cfg.MaxFileSize>>20, cfg.MaxFilesPerRequest)
+	if cfg.MaxStorage > 0 {
+		log.Printf("Storage limit: %d MB", cfg.MaxStorage>>20)
+	}
+
+	uploadDir := "./uploads"
+	if uploadEnv := os.Getenv("UPLOAD_DIR"); uploadEnv != "" {
+		uploadDir = uploadEnv
+	}
+	if err := os.MkdirAll(uploadDir, 0755); err != nil {
+		log.Fatal("Failed to create upload directory:", err)
+	}
+
+	server, err := NewServer(uploadDir, cfg)
+	if err != nil {
+		log.Fatal("Failed to create server:", err)
+	}
+
+	log.Printf("Server starting on %s", cfg.Port)
+	log.Printf("Files expire after %v by default", cfg.DefaultTTL)
+	srv := &http.Server{
+		Addr:    cfg.Port,
+		Handler: server.routes(),
+		// Body reads and writes are left unbounded so large uploads and
+		// downloads on slow links still finish; headers and idle
+		// connections are bounded against slowloris.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	log.Fatal(srv.ListenAndServe())
+}

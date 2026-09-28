@@ -58,7 +58,9 @@ var pasteTmpl = template.Must(template.New("paste").Parse(`{{define "head"}}<!DO
 	const root = document.documentElement;
 	const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 	const applyTheme = (t) => {
-		if (t !== 'light' && t !== 'dark') t = '';
+		// Absent means light; "system" follows prefers-color-scheme.
+		if (t !== 'dark' && t !== 'system') t = 'light';
+		if (t === 'system') t = '';
 		if (t) root.dataset.theme = t; else delete root.dataset.theme;
 		const light = document.getElementById('hl-light'), dark = document.getElementById('hl-dark');
 		if (light && dark) {

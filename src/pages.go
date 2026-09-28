@@ -11,20 +11,13 @@ import (
 const pageCSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
 const pageStyle = `
-:root { color-scheme: light dark; }
+:root { color-scheme: light; }
 body { font: 15px/1.5 system-ui, sans-serif; margin: 0; background: #f8fafc; color: #0f172a; }
 main { max-width: 32rem; margin: 15vh auto; padding: 2rem; background: #fff; border: 1px solid #e2e8f0; border-radius: .5rem; }
 h1 { font-size: 1.25rem; margin: 0 0 .5rem; }
 p { color: #475569; margin: 0 0 1.25rem; word-break: break-word; }
 button, .button { font: inherit; font-weight: 500; padding: .5rem 1rem; border-radius: .375rem; border: 0; background: #2563eb; color: #fff; cursor: pointer; text-decoration: none; }
 button.danger { background: #dc2626; }
-@media (prefers-color-scheme: dark) {
-body { background: #020617; color: #e2e8f0; }
-main { background: #0f172a; border-color: #1e293b; }
-p { color: #94a3b8; }
-button, .button { background: #3b82f6; }
-button.danger { background: #ef4444; }
-}
 `
 
 // pageTmpl renders a message with an optional single-button POST form.

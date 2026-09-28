@@ -1,4 +1,12 @@
-![Interface](assets/interface.png)
+# teacup
+
+Self-hosted temporary file sharing: uploads with expiry and view limits, pastes (optionally end-to-end encrypted), a URL shortener, and chibisafe/ShareX-compatible upload APIs. One Go binary, no database.
+
+![Web interface](assets/interface.png)
+
+![Paste viewer](assets/paste.png)
+
+The web UI and paste viewer default to a light theme; the button in the header cycles light, dark and system (follows the OS setting), remembered per browser.
 
 # Usage
 

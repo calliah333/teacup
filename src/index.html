@@ -10,7 +10,7 @@
         (() => {
             let theme = null;
             try { theme = localStorage.getItem('teacup-theme'); } catch (err) {}
-            const dark = theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+            const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
             document.documentElement.classList.toggle('dark', dark);
         })();
     </script>
@@ -739,18 +739,18 @@
             setTimeout(() => { btn.innerHTML = COPY_ICON; }, 1200);
         });
 
-        // Theme: "light" or "dark" in localStorage; absent follows the system setting
+        // Theme: "light", "dark" or "system" in localStorage; absent means light
         const THEME_KEY = 'teacup-theme';
-        const THEME_ORDER = ['system', 'light', 'dark'];
+        const THEME_ORDER = ['light', 'dark', 'system'];
         const themeBtn = document.getElementById('themeBtn');
         const systemDark = matchMedia('(prefers-color-scheme: dark)');
 
         function storedTheme() {
             try {
                 const theme = localStorage.getItem(THEME_KEY);
-                return theme === 'light' || theme === 'dark' ? theme : 'system';
+                return THEME_ORDER.includes(theme) ? theme : 'light';
             } catch (err) {
-                return 'system';
+                return 'light';
             }
         }
 
@@ -769,11 +769,7 @@
         themeBtn.addEventListener('click', () => {
             themeChoice = THEME_ORDER[(THEME_ORDER.indexOf(themeChoice) + 1) % THEME_ORDER.length];
             try {
-                if (themeChoice === 'system') {
-                    localStorage.removeItem(THEME_KEY);
-                } else {
-                    localStorage.setItem(THEME_KEY, themeChoice);
-                }
+                localStorage.setItem(THEME_KEY, themeChoice);
             } catch (err) {
                 // Storage blocked: the choice lasts for this page only
             }

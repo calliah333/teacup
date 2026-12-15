@@ -451,9 +451,10 @@ func (s *Server) downloadHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rec.MaxViews > 0 {
-		s.serveLimited(w, r, rec, func(f *os.File, info os.FileInfo, _ int) {
+		s.serveLimited(w, r, rec, func(f *os.File, info os.FileInfo, viewsLeft int) {
 			// Range requests would use up a view per chunk.
 			r.Header.Del("Range")
+			w.Header().Set("X-Views-Left", strconv.Itoa(viewsLeft))
 			serveContent(w, r, rec, f, info)
 		})
 		return
@@ -514,12 +515,10 @@ func rangeStartsAtZero(header string) bool {
 	return ok && strings.HasPrefix(strings.TrimSpace(spec), "0-")
 }
 
-// countView adds a view to an unlimited file. Failing to save only loses
-// the count, so the file is served anyway.
+// countView adds a view to an unlimited file. Persistence is debounced so
+// frequent downloads don't rewrite files.json on every request.
 func (s *Server) countView(hash string) {
-	if _, _, err := s.files.update(hash, func(f *FileRecord) { f.Views++ }); err != nil {
-		log.Printf("Error counting view of %s: %v", hash, err)
-	}
+	s.files.updateDeferred(hash, func(f *FileRecord) { f.Views++ })
 }
 
 // serveLimited handles a file with a view limit. GET and HEAD show a

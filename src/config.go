@@ -34,85 +34,115 @@ func defaultConfig() Config {
 	}
 }
 
+var configEnvKeys = []string{
+	"USERNAME",
+	"PASSWORD",
+	"API_KEY",
+	"PORT",
+	"MAX_FILE_SIZE_MB",
+	"MAX_FILES_PER_REQUEST",
+	"MAX_STORAGE_MB",
+	"DEFAULT_TTL_HOURS",
+	"MAX_TTL_HOURS",
+	"ALLOW_PERMANENT",
+	"HASH_LENGTH",
+}
+
+func applyConfigSetting(cfg *Config, key, value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	var parseErr error
+	switch strings.ToLower(key) {
+	case "username":
+		cfg.Username = value
+	case "password":
+		cfg.Password = value
+	case "api_key":
+		cfg.APIKey = value
+	case "port":
+		cfg.Port = value
+	case "max_file_size_mb":
+		var mb int
+		mb, parseErr = parsePositiveInt(value, 1<<20) // up to 1 TB
+		cfg.MaxFileSize = int64(mb) << 20
+	case "max_files_per_request":
+		cfg.MaxFilesPerRequest, parseErr = parsePositiveInt(value, 10000)
+	case "max_storage_mb":
+		var mb int
+		mb, parseErr = parsePositiveInt(value, 1<<30) // up to 1 PB
+		cfg.MaxStorage = int64(mb) << 20
+	case "default_ttl_hours":
+		cfg.DefaultTTL, parseErr = parseHours(value)
+	case "max_ttl_hours":
+		cfg.MaxTTL, parseErr = parseHours(value)
+	case "allow_permanent":
+		cfg.AllowPermanent, parseErr = strconv.ParseBool(value)
+	case "hash_length":
+		cfg.HashLength, parseErr = parsePositiveInt(value, maxHashLength)
+		if parseErr == nil && cfg.HashLength < minHashLength {
+			parseErr = fmt.Errorf("out of range")
+		}
+	}
+	if parseErr != nil {
+		return fmt.Errorf("invalid value %q for %s", value, key)
+	}
+	return nil
+}
+
 func loadConfig(configPath string) (Config, error) {
 	cfg := defaultConfig()
 
 	file, err := os.Open(configPath)
-	if os.IsNotExist(err) {
-		return Config{}, fmt.Errorf("config file not found at %s", configPath)
-	}
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return Config{}, fmt.Errorf("failed to open config file: %w", err)
 	}
-	defer file.Close()
+	if err == nil {
+		defer file.Close()
 
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		// Skip empty lines and comments
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
+		scanner := bufio.NewScanner(file)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			// Skip empty lines and comments
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
 
-		// Parse key=value format
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
+			// Parse key=value format
+			parts := strings.SplitN(line, "=", 2)
+			if len(parts) != 2 {
+				continue
+			}
 
-		key := strings.TrimSpace(parts[0])
-		value := strings.TrimSpace(parts[1])
-		if value == "" {
-			continue
-		}
-
-		var parseErr error
-		switch strings.ToLower(key) {
-		case "username":
-			cfg.Username = value
-		case "password":
-			cfg.Password = value
-		case "api_key":
-			cfg.APIKey = value
-		case "port":
-			cfg.Port = value
-		case "max_file_size_mb":
-			var mb int
-			mb, parseErr = parsePositiveInt(value, 1<<20) // up to 1 TB
-			cfg.MaxFileSize = int64(mb) << 20
-		case "max_files_per_request":
-			cfg.MaxFilesPerRequest, parseErr = parsePositiveInt(value, 10000)
-		case "max_storage_mb":
-			var mb int
-			mb, parseErr = parsePositiveInt(value, 1<<30) // up to 1 PB
-			cfg.MaxStorage = int64(mb) << 20
-		case "default_ttl_hours":
-			cfg.DefaultTTL, parseErr = parseHours(value)
-		case "max_ttl_hours":
-			cfg.MaxTTL, parseErr = parseHours(value)
-		case "allow_permanent":
-			cfg.AllowPermanent, parseErr = strconv.ParseBool(value)
-		case "hash_length":
-			cfg.HashLength, parseErr = parsePositiveInt(value, maxHashLength)
-			if parseErr == nil && cfg.HashLength < minHashLength {
-				parseErr = fmt.Errorf("out of range")
+			key := strings.TrimSpace(parts[0])
+			value := strings.TrimSpace(parts[1])
+			if err := applyConfigSetting(&cfg, key, value); err != nil {
+				return Config{}, err
 			}
 		}
-		if parseErr != nil {
-			return Config{}, fmt.Errorf("invalid value %q for %s", value, key)
+
+		if err := scanner.Err(); err != nil {
+			return Config{}, fmt.Errorf("error reading config file: %w", err)
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		return Config{}, fmt.Errorf("error reading config file: %w", err)
+	// Environment variables override values from the config file (and allow
+	// running without a .env file at all).
+	for _, key := range configEnvKeys {
+		if value, ok := os.LookupEnv(key); ok {
+			if err := applyConfigSetting(&cfg, key, value); err != nil {
+				return Config{}, err
+			}
+		}
 	}
 
 	if cfg.Username == "" {
-		return Config{}, fmt.Errorf("username not found in config file")
+		return Config{}, fmt.Errorf("username not configured (set USERNAME in %s or environment)", configPath)
 	}
 
 	if cfg.Password == "" {
-		return Config{}, fmt.Errorf("password not found in config file")
+		return Config{}, fmt.Errorf("password not configured (set PASSWORD in %s or environment)", configPath)
 	}
 
 	if cfg.MaxTTL > 0 && cfg.DefaultTTL > cfg.MaxTTL {

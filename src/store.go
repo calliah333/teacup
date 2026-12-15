@@ -22,15 +22,20 @@ type record interface {
 	expiry() time.Time
 }
 
+const storeFlushDelay = 2 * time.Second
+
 // store keeps records in memory for lookups and persists them as a JSON
 // array on every change. Each record with an expiry has a timer that
 // removes it and then calls onExpire.
 type store[T record] struct {
-	mu       sync.RWMutex
-	path     string
-	items    map[string]T
-	timers   map[string]*time.Timer
-	onExpire func(T)
+	mu         sync.RWMutex
+	path       string
+	items      map[string]T
+	timers     map[string]*time.Timer
+	onExpire   func(T)
+	dirty      bool
+	flushTimer *time.Timer
+	closed     bool
 }
 
 // openStore loads path, creating it when missing. prepare may adjust each
@@ -161,6 +166,63 @@ func (s *store[T]) update(key string, fn func(*T)) (T, bool, error) {
 	return rec, true, nil
 }
 
+// updateDeferred applies fn to the record for key in memory and schedules a
+// debounced save to disk. Use for non-critical metadata like view or click
+// counters where losing a few increments on a hard crash is acceptable.
+func (s *store[T]) updateDeferred(key string, fn func(*T)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.items[key]
+	if !ok || expired(rec, time.Now()) {
+		return false
+	}
+	fn(&rec)
+	s.items[key] = rec
+	s.dirty = true
+	if !s.closed && s.flushTimer == nil {
+		s.flushTimer = time.AfterFunc(storeFlushDelay, s.flush)
+	}
+	return true
+}
+
+func (s *store[T]) flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushTimer = nil
+	if !s.dirty {
+		return
+	}
+	if err := s.saveLocked(); err != nil {
+		log.Printf("Error flushing %s: %v", s.path, err)
+		if !s.closed {
+			s.flushTimer = time.AfterFunc(storeFlushDelay, s.flush)
+		}
+	}
+}
+
+// close stops all expiry timers and flushes any pending deferred updates.
+func (s *store[T]) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
+	for k, t := range s.timers {
+		t.Stop()
+		delete(s.timers, k)
+	}
+	if s.flushTimer != nil {
+		s.flushTimer.Stop()
+		s.flushTimer = nil
+	}
+	if s.dirty {
+		if err := s.saveLocked(); err != nil {
+			log.Printf("Error flushing %s on close: %v", s.path, err)
+		}
+	}
+}
+
 // updateOrRemove applies fn to the unexpired record for key and removes the
 // record when fn returns true. Reading, changing and removing happen under
 // one lock, so concurrent callers each see the others' changes. It returns
@@ -224,13 +286,25 @@ func (s *store[T]) saveLocked() error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	if err := os.Chmod(tmp.Name(), 0644); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), s.path)
+	if err := os.Rename(tmp.Name(), s.path); err != nil {
+		return err
+	}
+	s.dirty = false
+	if s.flushTimer != nil {
+		s.flushTimer.Stop()
+		s.flushTimer = nil
+	}
+	return nil
 }
 
 func (s *store[T]) scheduleLocked(rec T) {

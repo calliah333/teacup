@@ -393,8 +393,18 @@ const open = async (cryptoKey, method) => {
 	} catch {
 		return fail("Couldn't decrypt this paste. The key in the link is wrong or the paste is damaged.");
 	}
-	if (cfg.afterReveal) {
-		$('status').textContent = cfg.afterReveal;
+	let notice = cfg.afterReveal;
+	if (cfg.limited) {
+		const leftHdr = res.headers.get('X-Views-Left');
+		if (leftHdr !== null && /^\d+$/.test(leftHdr)) {
+			const left = parseInt(leftHdr, 10);
+			if (left === 0) notice = 'This paste has been deleted from the server. Copy it now if you need it.';
+			else if (left === 1) notice = 'This paste can be opened 1 more time before it is deleted.';
+			else notice = 'This paste can be opened ' + left + ' more times before it is deleted.';
+		}
+	}
+	if (notice) {
+		$('status').textContent = notice;
 		$('status').hidden = false;
 	}
 	filename = typeof payload.filename === 'string' ? payload.filename.trim() : '';
@@ -458,21 +468,40 @@ type pasteConfig struct {
 	AfterReveal  string `json:"afterReveal"` // notice shown once a limited encrypted paste is revealed
 }
 
+func countFileLines(f *os.File) (lines int, size int64, err error) {
+	buf := make([]byte, 64<<10)
+	var lastByte byte
+	for {
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			size += int64(n)
+			lines += bytes.Count(buf[:n], []byte{'\n'})
+			lastByte = buf[n-1]
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return 0, 0, readErr
+		}
+	}
+	if size == 0 || lastByte != '\n' {
+		lines++
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return 0, 0, err
+	}
+	return lines, size, nil
+}
+
 func renderPaste(w http.ResponseWriter, rec FileRecord, f *os.File, st pasteState) {
-	data, err := io.ReadAll(f)
+	lines, size, err := countFileLines(f)
 	if err != nil {
 		log.Printf("Error reading paste %s: %v", rec.FilePath, err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	if !utf8.Valid(data) {
-		data = bytes.ToValidUTF8(data, []byte("\uFFFD"))
-	}
 
-	lines := bytes.Count(data, []byte{'\n'})
-	if len(data) == 0 || data[len(data)-1] != '\n' {
-		lines++
-	}
 	language := strings.ToLower(strings.TrimPrefix(rec.ext(), "."))
 	if language == "txt" || language == "text" {
 		language = ""
@@ -482,10 +511,10 @@ func renderPaste(w http.ResponseWriter, rec FileRecord, f *os.File, st pasteStat
 	raw := "/" + rec.Hash + rec.ext()
 	view := pasteView{
 		Title:     rec.Filename,
-		Meta:      countLines(lines) + " · " + formatBytes(len(data)),
+		Meta:      countLines(lines) + " · " + formatBytes(size),
 		Nonce:     nonce,
 		Digits:    len(strconv.Itoa(lines)),
-		Highlight: len(data) <= maxHighlightBytes,
+		Highlight: size <= maxHighlightBytes,
 		Config: pasteConfig{
 			Language:     language,
 			Lines:        lines,
@@ -520,7 +549,7 @@ func renderPaste(w http.ResponseWriter, rec FileRecord, f *os.File, st pasteStat
 		log.Printf("Error rendering paste %s: %v", rec.Hash, err)
 		return
 	}
-	if err := writeChunks(w, data); err != nil {
+	if err := writeChunksStream(w, f); err != nil {
 		log.Printf("Error rendering paste %s: %v", rec.Hash, err)
 		return
 	}
@@ -529,23 +558,48 @@ func renderPaste(w http.ResponseWriter, rec FileRecord, f *os.File, st pasteStat
 	}
 }
 
-// writeChunks writes data as escaped text in chunks of pasteChunkLines
-// lines. An empty paste still gets one (empty) chunk.
-func writeChunks(w io.Writer, data []byte) error {
+// writeChunksStream streams r as escaped text in chunks of pasteChunkLines
+// lines without buffering the entire file in memory. An empty paste still
+// gets one (empty) chunk.
+func writeChunksStream(w io.Writer, r io.Reader) error {
+	br := bufio.NewReaderSize(r, 64<<10)
 	bw := bufio.NewWriterSize(w, 64<<10)
-	for first := true; first || len(data) > 0; first = false {
-		end := 0
-		for i := 0; i < pasteChunkLines && end < len(data); i++ {
-			if nl := bytes.IndexByte(data[end:], '\n'); nl >= 0 {
-				end += nl + 1
-			} else {
-				end = len(data)
+	inChunk := false
+	chunkLines := 0
+	wroteAny := false
+
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			wroteAny = true
+			if !inChunk {
+				bw.WriteString(`<div class="chunk">`)
+				inChunk = true
+			}
+			if !utf8.Valid(line) {
+				line = bytes.ToValidUTF8(line, []byte("\uFFFD"))
+			}
+			writeEscaped(bw, line)
+			if line[len(line)-1] == '\n' {
+				chunkLines++
+				if chunkLines >= pasteChunkLines {
+					bw.WriteString(`</div>`)
+					inChunk = false
+					chunkLines = 0
+				}
 			}
 		}
-		bw.WriteString(`<div class="chunk">`)
-		writeEscaped(bw, data[:end])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if !wroteAny {
+		bw.WriteString(`<div class="chunk"></div>`)
+	} else if inChunk {
 		bw.WriteString(`</div>`)
-		data = data[end:]
 	}
 	return bw.Flush()
 }
@@ -593,7 +647,7 @@ func viewsLeftNotice(n int) string {
 	return fmt.Sprintf("This paste can be opened %d more times before it is deleted.", n)
 }
 
-func formatBytes(n int) string {
+func formatBytes(n int64) string {
 	switch {
 	case n < 1<<10:
 		return fmt.Sprintf("%d B", n)

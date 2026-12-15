@@ -40,6 +40,7 @@ func newTestServer(t *testing.T, cfg Config) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	return s
 }
 
@@ -807,11 +808,13 @@ func TestViewCounting(t *testing.T) {
 		}
 	}
 
-	// Counts survive a restart.
+	// Counts survive a graceful restart.
+	s.Close()
 	s2, err := NewServer(s.uploadDir, s.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s2.Close)
 	if got := fileViews(s2, hash); got != 2 {
 		t.Errorf("views after reload = %d, want 2", got)
 	}
@@ -1196,5 +1199,125 @@ func TestEncryptedPaste(t *testing.T) {
 		if code, resp := createPaste(t, s, url.Values{"content": {content}, "encrypted": {"true"}}); code != http.StatusBadRequest {
 			t.Errorf("%q: status %d %v", content, code, resp)
 		}
+	}
+}
+
+func TestEnvConfig(t *testing.T) {
+	t.Run("env only without .env file", func(t *testing.T) {
+		t.Setenv("USERNAME", "envuser")
+		t.Setenv("PASSWORD", "envpass")
+		t.Setenv("PORT", "9090")
+		t.Setenv("MAX_FILE_SIZE_MB", "42")
+
+		cfg, err := loadConfig(filepath.Join(t.TempDir(), "missing.env"))
+		if err != nil {
+			t.Fatalf("loadConfig: %v", err)
+		}
+		if cfg.Username != "envuser" || cfg.Password != "envpass" || cfg.Port != ":9090" || cfg.MaxFileSize != 42<<20 {
+			t.Errorf("unexpected config: %+v", cfg)
+		}
+	})
+
+	t.Run("env overrides .env file", func(t *testing.T) {
+		envPath := filepath.Join(t.TempDir(), ".env")
+		if err := os.WriteFile(envPath, []byte("USERNAME=fileuser\nPASSWORD=filepass\nPORT=8080\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PORT", "7070")
+
+		cfg, err := loadConfig(envPath)
+		if err != nil {
+			t.Fatalf("loadConfig: %v", err)
+		}
+		if cfg.Username != "fileuser" || cfg.Port != ":7070" {
+			t.Errorf("unexpected config: %+v", cfg)
+		}
+	})
+}
+
+func TestHealthz(t *testing.T) {
+	s := newTestServer(t, testConfig())
+
+	if rec := serve(s, httptest.NewRequest(http.MethodGet, "/healthz", nil)); rec.Code != http.StatusOK || rec.Body.String() != "ok\n" {
+		t.Errorf("GET /healthz: status %d, body %q", rec.Code, rec.Body.String())
+	}
+	if rec := serve(s, httptest.NewRequest(http.MethodHead, "/healthz", nil)); rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Errorf("HEAD /healthz: status %d, body %q", rec.Code, rec.Body.String())
+	}
+	if rec := serve(s, httptest.NewRequest(http.MethodPost, "/healthz", nil)); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /healthz: status %d, want 405", rec.Code)
+	}
+}
+
+func TestIndexSecurityHeaders(t *testing.T) {
+	s := newTestServer(t, testConfig())
+	rec := serve(s, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /: status %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q", got)
+	}
+	if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("Referrer-Policy = %q", got)
+	}
+}
+
+func TestLoginRateLimit(t *testing.T) {
+	s := newTestServer(t, testConfig())
+	badBody := `{"username":"admin","password":"wrong"}`
+
+	for i := range loginRateLimitMax {
+		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
+		req.RemoteAddr = "203.0.113.10:12345"
+		if rec := serve(s, req); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status %d, want 401", i+1, rec.Code)
+		}
+	}
+
+	// Next attempt from the same IP is rate-limited.
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
+	req.RemoteAddr = "203.0.113.10:54321"
+	rec := serve(s, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited status = %d, want 429", rec.Code)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Errorf("missing Retry-After header")
+	}
+
+	// A different IP can still log in.
+	goodReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"admin","password":"secret"}`))
+	goodReq.RemoteAddr = "203.0.113.11:12345"
+	if rec := serve(s, goodReq); rec.Code != http.StatusOK {
+		t.Errorf("other IP login status = %d, want 200", rec.Code)
+	}
+}
+
+func TestLogoutRequiresPost(t *testing.T) {
+	s := newTestServer(t, testConfig())
+	if rec := serve(s, httptest.NewRequest(http.MethodGet, "/logout", nil)); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /logout: status %d, want 405", rec.Code)
+	}
+	if rec := serve(s, httptest.NewRequest(http.MethodPost, "/logout", nil)); rec.Code != http.StatusOK {
+		t.Errorf("POST /logout: status %d, want 200", rec.Code)
+	}
+}
+
+func TestViewLimitHeader(t *testing.T) {
+	s := newTestServer(t, testConfig())
+	_, resp := createPaste(t, s, url.Values{"content": {"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo"}, "encrypted": {"true"}, "max_views": {"2"}})
+	raw, _ := url.Parse(fmt.Sprint(resp["raw_url"]))
+
+	rec1 := serve(s, httptest.NewRequest(http.MethodPost, raw.Path, nil))
+	if rec1.Code != http.StatusOK || rec1.Header().Get("X-Views-Left") != "1" {
+		t.Errorf("first reveal: status %d, X-Views-Left=%q", rec1.Code, rec1.Header().Get("X-Views-Left"))
+	}
+	rec2 := serve(s, httptest.NewRequest(http.MethodPost, raw.Path, nil))
+	if rec2.Code != http.StatusOK || rec2.Header().Get("X-Views-Left") != "0" {
+		t.Errorf("second reveal: status %d, X-Views-Left=%q", rec2.Code, rec2.Header().Get("X-Views-Left"))
 	}
 }

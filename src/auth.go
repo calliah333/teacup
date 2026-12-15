@@ -9,8 +9,89 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
+	"sync"
 	"time"
 )
+
+const (
+	loginRateLimitMax    = 10
+	loginRateLimitWindow = 5 * time.Minute
+)
+
+// loginLimiter tracks recent failed /login attempts per client IP.
+type loginLimiter struct {
+	mu       sync.Mutex
+	attempts map[string][]time.Time
+}
+
+func newLoginLimiter() *loginLimiter {
+	return &loginLimiter{attempts: make(map[string][]time.Time)}
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// retryAfter reports how long ip must wait before another login attempt,
+// or 0 if it is allowed now.
+func (l *loginLimiter) retryAfter(ip string, now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	times := pruneAttempts(l.attempts[ip], now.Add(-loginRateLimitWindow))
+	if len(times) == 0 {
+		delete(l.attempts, ip)
+		return 0
+	}
+	l.attempts[ip] = times
+	if len(times) < loginRateLimitMax {
+		return 0
+	}
+	wait := times[0].Add(loginRateLimitWindow).Sub(now)
+	if wait < time.Second {
+		return time.Second
+	}
+	return wait
+}
+
+func (l *loginLimiter) recordFailure(ip string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	times := pruneAttempts(l.attempts[ip], now.Add(-loginRateLimitWindow))
+	l.attempts[ip] = append(times, now)
+}
+
+func (l *loginLimiter) reset(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.attempts, ip)
+}
+
+func (l *loginLimiter) prune(now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cutoff := now.Add(-loginRateLimitWindow)
+	for ip, times := range l.attempts {
+		times = pruneAttempts(times, cutoff)
+		if len(times) == 0 {
+			delete(l.attempts, ip)
+		} else {
+			l.attempts[ip] = times
+		}
+	}
+}
+
+func pruneAttempts(times []time.Time, cutoff time.Time) []time.Time {
+	i := 0
+	for i < len(times) && !times[i].After(cutoff) {
+		i++
+	}
+	return times[i:]
+}
 
 type tempCredential struct {
 	password string
@@ -59,20 +140,26 @@ func (s *Server) deleteSession(sessionToken string) {
 func (s *Server) cleanupSessions() {
 	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
-	for range ticker.C {
-		s.sessionsMu.Lock()
-		now := time.Now()
-		for token, expiry := range s.sessions {
-			if expiry.Before(now) {
-				delete(s.sessions, token)
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			s.sessionsMu.Lock()
+			now := time.Now()
+			for token, expiry := range s.sessions {
+				if expiry.Before(now) {
+					delete(s.sessions, token)
+				}
 			}
-		}
-		for username, credential := range s.tempAuth {
-			if credential.expires.Before(now) {
-				delete(s.tempAuth, username)
+			for username, credential := range s.tempAuth {
+				if credential.expires.Before(now) {
+					delete(s.tempAuth, username)
+				}
 			}
+			s.sessionsMu.Unlock()
+			s.loginLimit.prune(now)
 		}
-		s.sessionsMu.Unlock()
 	}
 }
 
@@ -204,6 +291,17 @@ func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip := clientIP(r)
+	now := time.Now()
+	if wait := s.loginLimit.retryAfter(ip, now); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())))
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"success": false,
+			"error":   "Too many login attempts, please try again later",
+		})
+		return
+	}
+
 	var creds struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -219,6 +317,7 @@ func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) {
 	userOK := equal(creds.Username, s.cfg.Username)
 	passOK := equal(creds.Password, s.cfg.Password)
 	if !userOK || !passOK {
+		s.loginLimit.recordFailure(ip, now)
 		logAuthFailure(r, "login")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -228,6 +327,7 @@ func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	s.loginLimit.reset(ip)
 
 	sessionToken, err := s.createSession()
 	if err != nil {
@@ -252,6 +352,11 @@ func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logoutHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	sessionToken := s.getSessionToken(r)
 	if sessionToken != "" {
 		s.deleteSession(sessionToken)

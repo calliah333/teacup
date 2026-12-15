@@ -143,10 +143,7 @@ func (s *Server) redirectHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet && !s.authorized(r) {
-		// Failing to save only loses the count; the redirect still works.
-		if _, _, err := s.urls.update(code, func(u *URLRecord) { u.Clicks++ }); err != nil {
-			log.Printf("Error counting click on %s: %v", code, err)
-		}
+		s.urls.updateDeferred(code, func(u *URLRecord) { u.Clicks++ })
 	}
 	http.Redirect(w, r, rec.OriginalURL, http.StatusFound)
 }

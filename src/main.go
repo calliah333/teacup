@@ -1,17 +1,21 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/base32"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -65,6 +69,9 @@ type Server struct {
 	sessions   map[string]time.Time
 	sessionsMu sync.RWMutex
 	tempAuth   map[string]tempCredential
+	loginLimit *loginLimiter
+	stopCh     chan struct{}
+	closeOnce  sync.Once
 	// usedBytes is the size of all stored files plus uploads in progress,
 	// checked against MAX_STORAGE_MB.
 	storageMu sync.Mutex
@@ -76,10 +83,12 @@ func NewServer(uploadDir string, cfg Config) (*Server, error) {
 	cfg.Password = strings.TrimSpace(cfg.Password)
 
 	s := &Server{
-		uploadDir: uploadDir,
-		cfg:       cfg,
-		sessions:  make(map[string]time.Time),
-		tempAuth:  make(map[string]tempCredential),
+		uploadDir:  uploadDir,
+		cfg:        cfg,
+		sessions:   make(map[string]time.Time),
+		tempAuth:   make(map[string]tempCredential),
+		loginLimit: newLoginLimiter(),
+		stopCh:     make(chan struct{}),
 	}
 	var err error
 	s.files, err = openStore(filepath.Join(uploadDir, "files.json"), s.prepareFile, func(f FileRecord) {
@@ -93,11 +102,25 @@ func NewServer(uploadDir string, cfg Config) (*Server, error) {
 		log.Printf("Expired URL: %s (%s)", u.OriginalURL, u.ShortCode)
 	})
 	if err != nil {
+		s.files.close()
 		return nil, fmt.Errorf("failed to load URLs: %w", err)
 	}
 
 	go s.cleanupSessions()
 	return s, nil
+}
+
+// Close stops background goroutines and flushes any pending store updates.
+func (s *Server) Close() {
+	s.closeOnce.Do(func() {
+		close(s.stopCh)
+		if s.files != nil {
+			s.files.close()
+		}
+		if s.urls != nil {
+			s.urls.close()
+		}
+	})
 }
 
 func (s *Server) indexHandler(w http.ResponseWriter, r *http.Request) {
@@ -106,10 +129,26 @@ func (s *Server) indexHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Type", "text/html")
+	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Security-Policy", "frame-ancestors 'none'")
 	indexTmpl.Execute(w, nil)
+}
+
+func (s *Server) healthzHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		w.Write([]byte("ok\n"))
+	}
 }
 
 func (s *Server) capabilitiesHandler(w http.ResponseWriter, r *http.Request) {
@@ -214,6 +253,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.indexHandler)
+	mux.HandleFunc("/healthz", s.healthzHandler)
 	mux.HandleFunc("/s/{code}", s.redirectHandler)
 	mux.HandleFunc("/p/{hash}", s.pasteViewHandler)
 	mux.HandleFunc("/d/{hash}", s.deletionHandler)
@@ -273,5 +313,29 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
-	log.Fatal(srv.ListenAndServe())
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case err := <-errCh:
+		server.Close()
+		log.Fatal(err)
+	case <-ctx.Done():
+		log.Printf("Shutting down...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("Shutdown error: %v", err)
+		}
+		server.Close()
+	}
 }

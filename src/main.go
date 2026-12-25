@@ -145,7 +145,7 @@ func (s *Server) indexHandler(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", indexCSP)
 	indexTmpl.Execute(w, nil)
 }
 
@@ -266,6 +266,10 @@ func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.indexHandler)
 	mux.HandleFunc("/healthz", s.healthzHandler)
+	mux.HandleFunc("/static/{name}", s.staticHandler)
+	mux.HandleFunc("/sw.js", staticFile("sw.js"))
+	mux.HandleFunc("/manifest.webmanifest", staticFile("manifest.webmanifest"))
+	mux.HandleFunc("/share-target", s.shareTargetHandler)
 	mux.HandleFunc("/s/{code}", s.redirectHandler)
 	mux.HandleFunc("/p/{hash}", s.pasteViewHandler)
 	mux.HandleFunc("/d/{hash}", s.deletionHandler)

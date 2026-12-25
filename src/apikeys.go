@@ -2,11 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"log"
 	"math"
 	"net/http"
@@ -95,19 +90,10 @@ func newAPIKeyInfo(k APIKeyRecord) apiKeyInfo {
 	}
 }
 
-func hashAPIKey(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
-
 // newAPIKeyToken returns a token of the form tcup_<id>_<secret>. The id
-// finds the record without scanning; the secret carries 256 bits.
-func newAPIKeyToken(id string) (string, error) {
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		return "", err
-	}
-	return apiKeyPrefix + id + "_" + idEncoding.EncodeToString(secret), nil
+// finds the record without scanning; the secret carries 260 bits.
+func newAPIKeyToken(id string) string {
+	return apiKeyPrefix + id + "_" + randomID(52)
 }
 
 // lookupAPIKey returns the unexpired delegated key matching token.
@@ -121,7 +107,7 @@ func (s *Server) lookupAPIKey(token string) (APIKeyRecord, bool) {
 		return APIKeyRecord{}, false
 	}
 	rec, ok := s.apiKeys.get(id)
-	if !ok || !equal(hashAPIKey(token), rec.TokenHash) {
+	if !ok || !equal(tokenHash(token), rec.TokenHash) {
 		return APIKeyRecord{}, false
 	}
 	if now := time.Now(); now.Sub(rec.LastUsed) >= apiKeyUsageResolution {
@@ -166,11 +152,8 @@ func (s *Server) apiKeysHandler(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		keys := s.apiKeys.list()
 		infos := make([]apiKeyInfo, 0, len(keys))
-		now := time.Now()
 		for _, k := range keys {
-			if !expired(k, now) {
-				infos = append(infos, newAPIKeyInfo(k))
-			}
+			infos = append(infos, newAPIKeyInfo(k))
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "keys": infos})
 	case http.MethodPost:
@@ -182,41 +165,38 @@ func (s *Server) apiKeysHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
-	fail := func(status int, message string) {
-		writeJSON(w, status, map[string]any{"success": false, "error": message})
-	}
 	var req struct {
 		Name       string      `json:"name"`
 		Scope      apiKeyScope `json:"scope"`
 		TTLSeconds int64       `json:"ttl_seconds,omitempty"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		fail(http.StatusBadRequest, "Invalid request")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		fail(http.StatusBadRequest, "Name is required")
+		writeError(w, http.StatusBadRequest, "Name is required")
 		return
 	}
 	if utf8.RuneCountInString(name) > maxAPIKeyName {
-		fail(http.StatusBadRequest, "Name must be at most 64 characters")
+		writeError(w, http.StatusBadRequest, "Name must be at most 64 characters")
 		return
 	}
 	if req.Scope == "" {
 		req.Scope = scopeUpload
 	}
 	if req.Scope.access() == accessNone {
-		fail(http.StatusBadRequest, `Scope must be "upload" or "full"`)
+		writeError(w, http.StatusBadRequest, `Scope must be "upload" or "full"`)
 		return
 	}
 	if req.TTLSeconds < 0 {
-		fail(http.StatusBadRequest, "ttl_seconds must be positive")
+		writeError(w, http.StatusBadRequest, "ttl_seconds must not be negative")
 		return
 	}
+	s.apiKeysMu.Lock()
+	defer s.apiKeysMu.Unlock()
 	if len(s.apiKeys.list()) >= maxAPIKeys {
-		fail(http.StatusBadRequest, "Too many API keys: revoke one first")
+		writeError(w, http.StatusBadRequest, "Too many API keys: revoke one first")
 		return
 	}
 
@@ -225,44 +205,23 @@ func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 		rec.ExpiresAt = rec.CreatedTime.Add(time.Duration(min(req.TTLSeconds, math.MaxInt64/int64(time.Second))) * time.Second)
 	}
 	var token string
-	for {
-		rec.ID = randomID(apiKeyIDLength)
-		var err error
-		if token, err = newAPIKeyToken(rec.ID); err != nil {
-			fail(http.StatusInternalServerError, "Failed to create key")
-			return
-		}
-		rec.TokenHash = hashAPIKey(token)
-		err = s.apiKeys.add(rec)
-		if errors.Is(err, errKeyTaken) {
-			continue
-		}
-		if err != nil {
-			log.Printf("Error saving API key: %v", err)
-			fail(http.StatusInternalServerError, "Failed to save key")
-			return
-		}
-		break
+	rec, err := s.apiKeys.addNew(apiKeyIDLength, func(id string) APIKeyRecord {
+		token = newAPIKeyToken(id)
+		rec.ID, rec.TokenHash = id, tokenHash(token)
+		return rec
+	})
+	if err != nil {
+		log.Printf("Error saving API key: %v", err)
+		writeError(w, http.StatusInternalServerError, "Failed to save key")
+		return
 	}
 	log.Printf("Created API key %q (%s, scope %s)", rec.Name, rec.ID, rec.Scope)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "key": newAPIKeyInfo(rec), "token": token})
 }
 
 func (s *Server) apiKeyHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		w.Header().Set("Allow", "DELETE")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	id := r.PathValue("id")
-	rec, ok, err := s.apiKeys.take(id)
-	if err != nil {
-		log.Printf("Error revoking API key %s: %v", id, err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "error": "Failed to revoke key"})
-		return
-	}
+	rec, ok := takeRecord(w, r, s.apiKeys, "id", "Failed to revoke key", "Key not found")
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "error": "Key not found"})
 		return
 	}
 	log.Printf("Revoked API key %q (%s)", rec.Name, rec.ID)

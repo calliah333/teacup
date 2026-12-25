@@ -1,5 +1,5 @@
 // Toasts, dialogs, the row menu, QR codes and the theme button.
-import { $, copyText, escapeHtml } from './util.js';
+import { $, copyText, escapeHtml, saveBlob, showMessage } from './util.js';
 import { ICONS } from './icons.js';
 
 // Toasts. Plain ones replace each other; ones with keep: true (Undo) stack.
@@ -107,7 +107,7 @@ export function flashCheck(button) {
 
 // Menu button pattern. items: { label, icon, href | run, note, disabled }
 let menu = null;
-export function closeMenu(returnFocus = false) {
+function closeMenu(returnFocus = false) {
     if (!menu) return;
     const { el, trigger } = menu;
     menu = null;
@@ -189,7 +189,6 @@ window.addEventListener('resize', () => closeMenu());
 // Draws text as a QR code: black on white with the standard 4-module quiet zone
 function drawQr(text) {
     const canvas = $('qrCanvas');
-    if (typeof qrcode !== 'function') throw new Error('the QR code library failed to load');
     qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
     const qr = qrcode(0, 'M');
     qr.addData(text);
@@ -214,8 +213,7 @@ function drawQr(text) {
 // note explains caveats such as a missing decryption key
 export function showQr(url, note = '') {
     $('qrUrl').textContent = url;
-    $('qrNote').textContent = note;
-    $('qrNote').classList.toggle('hidden', !note);
+    showMessage($('qrNote'), note);
     const slug = new URL(url).pathname.split('/').filter(Boolean).pop() || 'link';
     $('qrDownload').dataset.filename = `teacup-${slug.replace(/[^\w.-]/g, '_')}-qr.png`;
     let error = '';
@@ -224,65 +222,17 @@ export function showQr(url, note = '') {
     } catch (err) {
         error = `Couldn't draw the QR code: ${err.message || err}`;
     }
-    $('qrError').textContent = error;
-    $('qrError').classList.toggle('hidden', !error);
+    showMessage($('qrError'), error);
     $('qrCanvas').classList.toggle('hidden', Boolean(error));
     $('qrDownload').disabled = Boolean(error);
     $('qrDialog').showModal();
 }
 $('qrDownload').addEventListener('click', () => {
-    $('qrCanvas').toBlob(blob => {
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = $('qrDownload').dataset.filename;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    }, 'image/png');
+    $('qrCanvas').toBlob(blob => saveBlob(blob, $('qrDownload').dataset.filename), 'image/png');
 });
 document.addEventListener('click', e => {
     const button = e.target.closest('[data-qr]');
-    if (button) showQr(button.dataset.qr, button.dataset.qrNote);
+    if (button) showQr(button.dataset.qr);
 });
 
-// Theme: "light", "dark" or "system" in localStorage; absent means light.
-// theme.js applies it before first paint.
-const THEME_KEY = 'teacup-theme';
-const THEMES = { light: ICONS.themeLight, dark: ICONS.themeDark, system: ICONS.themeSystem };
-const systemDark = matchMedia('(prefers-color-scheme: dark)');
-
-function storedTheme() {
-    try {
-        const theme = localStorage.getItem(THEME_KEY);
-        return theme in THEMES ? theme : 'light';
-    } catch (err) {
-        return 'light';
-    }
-}
-
-// Held in memory too so the button still works when storage is blocked
-let theme = storedTheme();
-function applyTheme() {
-    document.documentElement.classList.toggle('dark', theme === 'dark' || (theme === 'system' && systemDark.matches));
-    const button = $('themeBtn');
-    button.innerHTML = THEMES[theme];
-    button.title = `Theme: ${theme} (click to change)`;
-    button.setAttribute('aria-label', button.title);
-}
-$('themeBtn').addEventListener('click', () => {
-    const names = Object.keys(THEMES);
-    theme = names[(names.indexOf(theme) + 1) % names.length];
-    try {
-        localStorage.setItem(THEME_KEY, theme);
-    } catch (err) {
-        // Lasts for this page only
-    }
-    applyTheme();
-});
-systemDark.addEventListener('change', applyTheme);
-// Keep other open tabs in sync
-window.addEventListener('storage', e => {
-    if (e.key !== THEME_KEY && e.key !== null) return;
-    theme = storedTheme();
-    applyTheme();
-});
-applyTheme();
+themeButton($('themeBtn'));

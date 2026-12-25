@@ -162,6 +162,40 @@ export async function runLimited(items, limit, task) {
     return errors;
 }
 
+// Shows message in el, or hides el when there is none
+export function showMessage(el, message) {
+    el.textContent = message;
+    el.classList.toggle('hidden', !message);
+}
+
+// The text in bytes, or null when they aren't UTF-8. NUL is valid UTF-8 but a
+// sure sign of a binary file.
+export function decodeText(bytes, options) {
+    try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes, options);
+        return text.includes('\0') ? null : text;
+    } catch (err) {
+        return null;
+    }
+}
+
+// The value of the language option in select that a filename's extension
+// stands for, like languageFromName in viewer.go; empty means detect.
+export function languageFromName(select, name) {
+    const dot = name.lastIndexOf('.');
+    const ext = dot < 0 ? '' : name.slice(dot + 1).toLowerCase();
+    if (!ext || ext === 'txt' || ext === 'text') return '';
+    return [...select.options].find(o => o.dataset.exts?.split(' ').includes(ext))?.value ?? 'plaintext';
+}
+
+export function saveBlob(blob, name) {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
 // Resolves to whether text really reached the clipboard
 export async function copyText(text) {
     try {

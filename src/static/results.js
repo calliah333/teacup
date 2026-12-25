@@ -1,6 +1,6 @@
 // Cards under the composer: uploads in progress, then the links they produced.
 import { $, api, copyText, escapeHtml, ownLink, plural } from './util.js';
-import { data, itemKey, onData, reload } from './data.js';
+import { itemKey, onData, reload } from './data.js';
 import { isTrashed, onGone, trash } from './trash.js';
 import { flashCheck, toast } from './ui.js';
 import { ICONS } from './icons.js';
@@ -85,7 +85,7 @@ function renderFooter(card) {
         `;
     } else {
         html = `
-            ${data.bundles && done.length <= MAX_BUNDLE ? '<button type="button" data-bundle class="btn btn-primary">Share as one link</button>' : ''}
+            ${done.length <= MAX_BUNDLE ? '<button type="button" data-bundle class="btn btn-primary">Share as one link</button>' : ''}
             <button type="button" data-copy="${escapeHtml(done.map(row => row.link).join('\n'))}" data-copied="${done.length} links copied" class="btn">${ICONS.copy}Copy all links</button>
         `;
     }

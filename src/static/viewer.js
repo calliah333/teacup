@@ -1,9 +1,10 @@
 // The paste viewer: numbered lines with links to them, highlighting, rendered
 // Markdown, and decrypting end-to-end encrypted pastes.
+import { $, formatBytes, languageFromName, saveBlob } from './util.js';
+
 (() => {
 const cfg = JSON.parse(document.getElementById('config').textContent);
 const C = cfg.chunkLines;
-const $ = (id) => document.getElementById(id);
 const root = document.documentElement;
 const linesEl = $('lines');
 const chunks = linesEl.children;
@@ -19,7 +20,6 @@ const getText = () => {
 	for (let k = 0; k < chunks.length; k++) parts.push(textOf(k));
 	return parts.join('');
 };
-const formatBytes = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 
 const wrapBtn = $('wrap');
 const syncWrap = () => wrapBtn.setAttribute('aria-pressed', root.classList.contains('wrap'));
@@ -36,15 +36,7 @@ $('copy').addEventListener('click', (e) => Teacup.copyFrom(e.currentTarget, getT
 // Pastes that can't be fetched again (gone, view-limited, encrypted) are
 // downloaded from the text already in the page.
 const dl = $('download');
-if (dl.tagName === 'BUTTON') dl.addEventListener('click', () => {
-	const a = document.createElement('a');
-	a.href = URL.createObjectURL(new Blob([getText()], {type: 'text/plain;charset=utf-8'}));
-	a.download = filename || 'paste.txt';
-	document.body.append(a);
-	a.click();
-	a.remove();
-	setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-});
+if (dl.tagName === 'BUTTON') dl.addEventListener('click', () => saveBlob(new Blob([getText()], {type: 'text/plain;charset=utf-8'}), filename || 'paste.txt'));
 
 // Line selection lives in the fragment: #L12 or #L12-L20 (#L12-20 works
 // too). Encrypted pastes already use the fragment for the key, so theirs is
@@ -161,6 +153,7 @@ linesEl.addEventListener('click', (e) => {
 addEventListener('hashchange', () => {
 	// A different key in the fragment means a different paste: start over.
 	if (cfg.encrypted && location.hash.slice(1).split('&')[0] !== key) return location.reload();
+	if (!chunks.length) return; // start() reads the lines once decrypted
 	if (parseLines() && $('code').hidden) setMode('source');
 	else selectFromHash();
 });
@@ -199,7 +192,7 @@ $('source').addEventListener('click', () => setMode('source'));
 const isMarkdown = () => (picker.value || fromName) === 'markdown';
 const syncModes = () => {
 	$('modes').hidden = !isMarkdown();
-	const tooLarge = getSize() > MAX_MARKDOWN;
+	const tooLarge = getText().length > MAX_MARKDOWN;
 	$('rendered').disabled = tooLarge;
 	$('rendered').title = tooLarge ? 'Too large to render' : '';
 	if (!isMarkdown() && $('code').hidden) setMode('source');
@@ -212,11 +205,6 @@ const start = () => {
 };
 // Rendering builds every element at once, so huge files stay source only.
 const MAX_MARKDOWN = 512 * 1024;
-const getSize = () => {
-	let size = 0;
-	for (let k = 0; k < chunks.length; k++) size += textOf(k).length;
-	return size;
-};
 
 // The language menu. Its first option, with no value, is what the page picks
 // by itself: the filename's language, or a guess when that says nothing.
@@ -290,10 +278,7 @@ saveBtn.addEventListener('click', async () => {
 });
 // highlight.js is the last deferred script, so it has loaded, or failed to,
 // when the document is done. The text is shown without waiting for it.
-const whenLoaded = new Promise((done) => {
-	if (document.readyState === 'complete') done();
-	else document.addEventListener('DOMContentLoaded', done, {once: true});
-});
+const whenLoaded = new Promise((done) => document.addEventListener('DOMContentLoaded', done, {once: true}));
 
 // splitLines cuts highlight.js HTML at newlines, closing the spans open at
 // each break and reopening them on the next line so every line is balanced.
@@ -380,7 +365,7 @@ const open = async (cryptoKey, method) => {
 	} catch {
 		return fail("Couldn't decrypt this paste. The key in the link is wrong or the paste is damaged.");
 	}
-	let notice = cfg.afterReveal;
+	let notice = '';
 	if (cfg.limited) {
 		const leftHdr = res.headers.get('X-Views-Left');
 		if (leftHdr !== null && /^\d+$/.test(leftHdr)) {
@@ -400,11 +385,7 @@ const open = async (cryptoKey, method) => {
 	$('name').textContent = title;
 	$('name').title = title;
 	document.title = title + ' · teacup';
-	const dot = filename.lastIndexOf('.');
-	const ext = dot < 0 ? '' : filename.slice(dot + 1).toLowerCase();
-	// Same as languageFromName in viewer.go.
-	fromName = !ext || ext === 'txt' || ext === 'text' ? ''
-		: [...picker.options].find((o) => o.dataset.exts?.split(' ').includes(ext))?.value ?? 'plaintext';
+	fromName = languageFromName(picker, filename);
 	picker.value = typeof payload.language === 'string' ? payload.language : '';
 	if (picker.selectedIndex < 0) picker.value = '';
 	const text = payload.content;

@@ -29,11 +29,6 @@ const (
 // language field picks syntax highlighting; without it the filename, from
 // the path or the filename field, does.
 func (s *Server) pasteHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost && r.Method != http.MethodPut {
-		w.Header().Set("Allow", "POST, PUT")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	raw := rawPaste(r)
 	plain := raw && !strings.Contains(r.Header.Get("Accept"), "application/json")
 	fail := func(f *uploadFailure) {
@@ -41,7 +36,7 @@ func (s *Server) pasteHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, f.message, f.status)
 			return
 		}
-		writeJSON(w, f.status, map[string]any{"success": false, "error": f.message})
+		writeError(w, f.status, f.message)
 	}
 
 	// The body is read before any option: for raw pastes they come from
@@ -96,19 +91,18 @@ func (s *Server) pasteHandler(w http.ResponseWriter, r *http.Request) {
 		fail(f)
 		return
 	}
-	viewURL := absoluteURL(r, "/p/"+uploaded.Hash)
 	if plain {
 		h := w.Header()
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 		h.Set("X-Deletion-URL", uploaded.DeletionURL)
-		io.WriteString(w, viewURL+"\n")
+		io.WriteString(w, uploaded.PageURL+"\n")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":      true,
 		"hash":         uploaded.Hash,
 		"filename":     uploaded.Filename,
-		"url":          viewURL,
+		"url":          uploaded.PageURL,
 		"raw_url":      uploaded.URL,
 		"deletion_url": uploaded.DeletionURL,
 	})
@@ -121,7 +115,12 @@ func rawPaste(r *http.Request) bool {
 		return true
 	}
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	return mediaType != "application/x-www-form-urlencoded" && !strings.HasPrefix(mediaType, "multipart/")
+	return mediaType != "application/x-www-form-urlencoded" && !isMultipart(r)
+}
+
+func isMultipart(r *http.Request) bool {
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return strings.HasPrefix(mediaType, "multipart/")
 }
 
 func (s *Server) pasteTooLarge() *uploadFailure {
@@ -151,7 +150,7 @@ func (s *Server) readRawPaste(w http.ResponseWriter, r *http.Request) (string, *
 func (s *Server) readFormPaste(w http.ResponseWriter, r *http.Request) (string, *uploadFailure) {
 	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxFileSize+multipartOverhead)
 	var err error
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+	if isMultipart(r) {
 		if err = r.ParseMultipartForm(multipartMemory); err == nil {
 			defer r.MultipartForm.RemoveAll()
 		}
@@ -196,14 +195,14 @@ func isBase64URL(s string) bool {
 			return false
 		}
 	}
-	return s != ""
+	return true
 }
 
 // pasteFilename keeps the last path element of name and gives it a .txt
 // extension when it has none.
 func pasteFilename(name string) string {
 	name = filepath.Base(strings.TrimSpace(strings.ReplaceAll(name, "\\", "/")))
-	if name == "" || name == "." || name == "/" {
+	if name == "." || name == "/" {
 		return defaultPasteName
 	}
 	if filepath.Ext(name) == "" {
@@ -228,11 +227,7 @@ func (s *Server) pasteViewHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		st := pasteState{Limited: rec.MaxViews > 0}
-		if st.Limited {
-			st.ViewsLeft = rec.viewsLeft()
-		}
-		renderEncryptedPaste(w, rec, st)
+		renderEncryptedPaste(w, rec)
 		return
 	}
 	if rec.MaxViews > 0 {
@@ -241,19 +236,7 @@ func (s *Server) pasteViewHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	f, _, ok := s.openFile(rec)
-	if !ok {
-		renderNotFound(w)
-		return
-	}
-	defer f.Close()
-	if s.countsAsView(r) {
-		s.countView(rec.Hash)
-	}
-	renderPaste(w, rec, f, pasteState{})
+	s.serveUnlimited(w, r, rec, func() { renderNotFound(w) }, func(f *os.File, _ os.FileInfo) {
+		renderPaste(w, rec, f, pasteState{})
+	})
 }

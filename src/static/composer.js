@@ -1,9 +1,9 @@
 // The composer: Files, Text and Link tabs over one row of options.
-import { $, api, CAN_ENCRYPT, config, escapeHtml, formatBytes, ownLink, plural, session, stored } from './util.js';
+import { $, api, CAN_ENCRYPT, config, escapeHtml, formatBytes, ownLink, plural, session, showMessage, STORAGE_FULL, stored } from './util.js';
 import { itemKey, reload } from './data.js';
 import { releaseKey } from './trash.js';
 import { addCard, announceLink, clearResults, renderCard, renderRow } from './results.js';
-import { clearDraft, encryptPaste, openInEditor, pasteMeta, restoreDraft, setLanguage, setPasteBusy, updatePasteStats } from './editor.js';
+import { clearDraft, encryptPaste, openInEditor, pasteMeta, resetEditor, restoreDraft, setLanguage, setPasteBusy, updatePasteStats } from './editor.js';
 import { expiryPicker, viewsPicker } from './options.js';
 import { toast } from './ui.js';
 import { ICONS, fileType, typeIcon } from './icons.js';
@@ -40,14 +40,10 @@ export function selectTab(name, focus = false) {
         $(PRIMARY[t]).classList.toggle('hidden', !on);
     }
     $('viewOptions').classList.toggle('hidden', name === 'link');
-    showOptions();
-    renderStaged();
-    if (focus) ({ files: $('dropZone'), text: $('pasteContent'), link: $('urlInput') })[name].focus();
-}
-
-function showOptions() {
     expiry.show(tab === 'link' ? saved.link?.expiry : saved.share?.expiry, { links: tab === 'link' });
     views.show(saved.share?.views);
+    renderStaged();
+    if (focus) ({ files: $('dropZone'), text: $('pasteContent'), link: $('urlInput') })[name].focus();
 }
 
 $('composerTabs').addEventListener('click', e => {
@@ -72,7 +68,7 @@ $('composerForm').addEventListener('submit', e => {
 function readOptions() {
     const time = expiry.read();
     const limit = time && views.read();
-    if (time === null || limit === null) return null;
+    if (limit === null) return null;
     const fields = [time.forever ? ['permanent', 'true'] : ['ttl_seconds', String(time.seconds)]];
     if (limit > 0) fields.push(['max_views', String(limit)]);
     return fields;
@@ -233,7 +229,7 @@ async function upload(files, options) {
             }));
             update({
                 state: 'done',
-                link: ownLink(file.page_url || file.url),
+                link: ownLink(file.page_url),
                 direct: ownLink(file.url),
                 hint: password ? "Encrypted with your password. Send it separately: without it nobody can open the file, and it can't be recovered." : '',
                 item: { key: itemKey.file(file.hash), kind: 'file', id: file.hash, name: row.name },
@@ -300,7 +296,7 @@ function post(form, requests, onProgress) {
                 // A proxy's error page
             }
             if (body?.files?.length) resolve(body.files[0]);
-            else if (xhr.status === 507) reject(new Error('The server is out of storage. Delete some files, or raise MAX_STORAGE_MB.'));
+            else if (xhr.status === 507) reject(new Error(STORAGE_FULL));
             else reject(new Error(body?.errors?.[0]?.error || body?.error || `Server error (${xhr.status})`));
         });
         xhr.open('POST', '/upload');
@@ -324,7 +320,7 @@ async function createPaste() {
     const { filename, language } = meta;
     const encrypted = $('pasteEncrypt').checked;
 
-    showFormError('');
+    showMessage($('composerError'), '');
     pasting = true;
     setPasteBusy(true);
     try {
@@ -342,7 +338,7 @@ async function createPaste() {
             if (language) body.append('language', language);
         }
         const paste = await api('/paste', { method: 'POST', body });
-        const link = ownLink(paste.page_url || paste.url) + key;
+        const link = ownLink(paste.url) + key;
         const name = encrypted ? filename || 'paste.txt' : paste.filename;
         const item = { key: itemKey.file(paste.hash), kind: 'paste', id: paste.hash, name };
         addCard({
@@ -367,22 +363,18 @@ async function createPaste() {
         announceLink(link, item, 'Paste created');
         reload();
     } catch (err) {
-        showFormError(`Couldn't create the paste: ${err.message}`);
+        showMessage($('composerError'), `Couldn't create the paste: ${err.message}`);
     } finally {
         pasting = false;
         setPasteBusy(false);
     }
 }
 
-function showFormError(message) {
-    $('composerError').textContent = message;
-    $('composerError').classList.toggle('hidden', !message);
-}
-$('composerForm').addEventListener('input', () => showFormError(''));
+$('composerForm').addEventListener('input', () => showMessage($('composerError'), ''));
 
 // Link
 function linkProblem(input, message) {
-    showFormError(message);
+    showMessage($('composerError'), message);
     input.setAttribute('aria-invalid', 'true');
     input.focus();
 }
@@ -410,7 +402,7 @@ async function shortenLink() {
     const time = expiry.read();
     if (!time) return;
 
-    showFormError('');
+    showMessage($('composerError'), '');
     $('shortenBtn').disabled = true;
     try {
         if (code) await releaseKey(itemKey.link(code));
@@ -426,7 +418,7 @@ async function shortenLink() {
         reload();
     } catch (err) {
         if (err.status === 409) linkProblem(codeInput, err.message);
-        else showFormError(`Couldn't shorten the link: ${err.message}`);
+        else showMessage($('composerError'), `Couldn't shorten the link: ${err.message}`);
     } finally {
         $('shortenBtn').disabled = false;
     }
@@ -460,5 +452,8 @@ export function resetComposer() {
     staged = [];
     renderStaged();
     setPassword('');
-    showFormError('');
+    resetEditor();
+    $('urlInput').value = '';
+    $('customCode').value = '';
+    showMessage($('composerError'), '');
 }

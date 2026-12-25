@@ -18,10 +18,7 @@ type language struct {
 // ExtList is Exts for a data attribute.
 func (l language) ExtList() string { return strings.Join(l.Exts, " ") }
 
-const (
-	plainText = "plaintext"
-	markdown  = "markdown"
-)
+const plainText = "plaintext"
 
 // languages holds what highlight.js's common build supports.
 var languages = []language{
@@ -43,7 +40,7 @@ var languages = []language{
 	{"less", "Less", []string{"less"}},
 	{"lua", "Lua", []string{"lua"}},
 	{"makefile", "Makefile", []string{"mk", "mak"}},
-	{markdown, "Markdown", []string{"md", "markdown", "mkd", "mkdown"}},
+	{"markdown", "Markdown", []string{"md", "markdown", "mkd", "mkdown"}},
 	{"objectivec", "Objective-C", []string{"m", "mm"}},
 	{"perl", "Perl", []string{"pl", "pm"}},
 	{"php", "PHP", []string{"php"}},

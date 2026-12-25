@@ -49,11 +49,6 @@ var staticAssets = func() map[string]staticAsset {
 
 func (s *Server) staticHandler(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	asset, ok := staticAssets[name]
 	if !ok {
 		http.NotFound(w, r)

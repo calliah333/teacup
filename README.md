@@ -6,7 +6,15 @@ Self-hosted temporary file sharing: uploads with expiry and view limits, pastes 
 
 ![Paste viewer](assets/paste.png)
 
-The web UI and paste viewer default to a light theme; the button in the header cycles light, dark and system (follows the OS setting), remembered per browser.
+The web UI and public pages default to a light theme; the button in the header cycles light, dark and system (follows the OS setting), remembered per browser.
+
+# Web interface
+
+One form shares files, text or a link, with the expiry and view limit as buttons underneath; the last choice is remembered per browser. Files upload as soon as they are chosen, pasted or dropped anywhere on the page, each in its own request, and the new link is copied to the clipboard. Several files uploaded together can be [shared as one link](#bundles). **Protect with a password** [encrypts files](#encrypted-files) in the browser first; it needs HTTPS (or localhost).
+
+The library below lists files, pastes, short links and bundles, with search, sorting, filters by kind and [API key](#api-keys), and bulk actions. Deleting up to 10 items can be undone for 5 seconds; they are deleted when that time is over or the page is left. Larger selections ask first and are deleted immediately.
+
+The Developer page has the curl commands and API keys. Keyboard shortcuts: `u` upload, `t` text, `l` link, `/` search, `z` undo a delete, `?` help.
 
 # Usage
 
@@ -197,7 +205,7 @@ Every upload response includes a `deletion_url` (`/d/<id>?token=…`). Opening i
 
 ## API keys
 
-The web UI's **API keys** tab creates keys for apps (ShareX, Raycast, scripts) so they don't need your password. Each key has a name, an access level and an optional expiry, and can be revoked on its own. The key is shown once when it's created; teacup stores only its SHA-256, plus when it was last used. Keys live in `apikeys.json` in `UPLOAD_DIR`.
+The web UI's **Developer** page creates keys for apps (ShareX, Raycast, scripts) so they don't need your password. Each key has a name, an access level and an optional expiry, and can be revoked on its own. The key is shown once when it's created; teacup stores only its SHA-256, plus when it was last used. Keys live in `apikeys.json` in `UPLOAD_DIR`.
 
 Send a key in the `x-api-key` header, like `API_KEY`:
 
@@ -233,7 +241,7 @@ curl -u username:password -X PATCH -d '{"ttl_seconds": 86400}' https://your-host
 curl -u username:password -X PATCH -d '{"permanent": true}' https://your-host/api/files/<id>
 ```
 
-`ttl_seconds` is capped at `MAX_TTL_HOURS`; `permanent` requires `ALLOW_PERMANENT`. The file list in the web UI has a button for this.
+`ttl_seconds` is capped at `MAX_TTL_HOURS`; `permanent` requires `ALLOW_PERMANENT`. In the web UI it is in each file's ⋯ menu.
 
 ## Short links
 

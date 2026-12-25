@@ -8,369 +8,249 @@
     <script src="/static/theme.js"></script>
     <link rel="stylesheet" href="/static/app.css">
     <script src="/static/qrcode.min.js" defer></script>
+    <script src="/static/filecrypt.js" defer></script>
+    <script src="/static/app.js" type="module"></script>
 </head>
 <body class="min-h-screen">
-    <div class="container mx-auto px-4 py-10 max-w-4xl">
-        <!-- Header -->
-        <header class="flex items-center justify-between mb-8">
-            <div class="flex items-center gap-3">
-                <span class="text-3xl" aria-hidden="true">☕</span>
-                <div>
-                    <h1 class="text-2xl font-bold tracking-tight">Teacup</h1>
-                    <p class="text-sm text-muted-foreground">Temporary file sharing</p>
-                </div>
-            </div>
-            <div class="flex items-center gap-2">
-                <button
-                    id="themeBtn"
-                    type="button"
-                    class="bg-card border border-border text-foreground hover:bg-accent p-2 rounded-md shadow-sm transition-colors"
-                ></button>
-                <button 
-                    id="logoutBtn"
-                    class="hidden bg-card border border-border text-foreground hover:bg-accent font-medium py-2 px-4 rounded-md text-sm shadow-sm transition-colors"
-                >
-                    Logout
-                </button>
-            </div>
-        </header>
+<!-- The same bar as on the public pages (pageHeader in pages.go) -->
+<header id="siteHeader" class="flex min-h-12 items-center gap-2 border-b border-transparent px-4 py-1 sm:gap-4">
+    <a href="#" data-signed-in class="hidden flex min-h-10 shrink-0 items-center gap-2 rounded-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-9">
+        <img src="/static/icon.svg" alt="" class="h-6 w-6"><span class="sr-only sm:not-sr-only">Teacup</span>
+    </a>
+    <nav id="pages" data-signed-in class="hidden" aria-label="Pages">
+        <ul class="flex gap-1 text-sm font-medium text-muted-foreground">
+            <li><a href="#" class="inline-flex min-h-10 items-center rounded-md px-2.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-secondary aria-[current=page]:text-foreground md:min-h-9">Share</a></li>
+            <li><a href="#developer" class="inline-flex min-h-10 items-center rounded-md px-2.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-secondary aria-[current=page]:text-foreground md:min-h-9">Developer</a></li>
+        </ul>
+    </nav>
+    <div class="ml-auto flex items-center gap-0.5 sm:gap-1">
+        <span data-signed-in class="hidden"><button type="button" data-help class="icon-btn hidden text-base font-medium md:inline-flex" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button></span>
+        <button id="themeBtn" type="button" class="icon-btn"></button>
+        <span data-signed-in class="hidden"><button id="logoutBtn" type="button" class="btn btn-ghost">Sign out</button></span>
+    </div>
+</header>
+<h1 data-signed-in class="sr-only">Teacup</h1>
+<div class="mx-auto max-w-4xl px-4 pb-24 pt-5 sm:pt-6">
+    <noscript><p class="alert-error">Teacup's web interface needs JavaScript.</p></noscript>
 
-        <!-- Login Card -->
-        <div id="loginCard" class="bg-card text-card-foreground rounded-lg border border-border shadow-sm mb-6 p-6 max-w-md mx-auto">
-            <h2 class="text-xl font-semibold mb-1">Sign in</h2>
-            <p class="text-sm text-muted-foreground mb-6">Sign in to upload files and shorten links</p>
+    <!-- Sign in -->
+    <main id="loginPage" class="hidden pt-[8vh]">
+        <div class="card mx-auto max-w-sm p-6 sm:p-8">
+            <img src="/static/icon.svg" alt="" class="mb-5 h-12 w-12">
+            <h1 class="text-xl font-semibold tracking-tight">Sign in to Teacup</h1>
+            <p class="mb-6 mt-1 text-sm text-muted-foreground">Share files, text and links that expire.</p>
             <form id="loginForm" class="space-y-4">
                 <div>
-                    <label for="username" class="block text-sm font-medium mb-2">Username</label>
-                    <input 
-                        type="text" 
-                        id="username" 
-                        name="username"
-                        required
-                        class="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
-                        placeholder="Enter username"
-                    >
+                    <label for="username" class="mb-1.5 block text-sm font-medium">Username</label>
+                    <input type="text" id="username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" class="field w-full">
                 </div>
                 <div>
-                    <label for="password" class="block text-sm font-medium mb-2">Password</label>
-                    <input 
-                        type="password" 
-                        id="password" 
-                        name="password"
-                        required
-                        class="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
-                        placeholder="Enter password"
-                    >
+                    <label for="password" class="mb-1.5 block text-sm font-medium">Password</label>
+                    <input type="password" id="password" name="password" required autocomplete="current-password" class="field w-full">
                 </div>
-                <div id="loginError" class="hidden bg-destructive/10 border-destructive/50 text-destructive rounded-lg border p-4 text-sm"></div>
-                <button 
-                    type="submit"
-                    id="loginBtn"
-                    class="w-full bg-primary text-primary-foreground hover:bg-primary/90 font-medium py-2 px-4 rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center"
-                >
-                    <span id="loginText">Login</span>
-                    <svg id="loginSpinner" class="hidden w-4 h-4 ml-2 animate-spin" fill="none" viewBox="0 0 24 24">
-                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                    </svg>
-                </button>
+                <p id="loginError" role="alert" class="alert-error hidden"></p>
+                <button type="submit" id="loginBtn" class="btn btn-primary w-full">Sign in</button>
             </form>
         </div>
+    </main>
 
-        <!-- Upload Card -->
-        <div id="uploadCard" class="bg-card text-card-foreground rounded-lg border border-border shadow-sm mb-6 p-6 hidden">
-            <!-- Mode Switch -->
-            <div id="uploadModeSwitch" class="inline-flex rounded-md bg-secondary p-1 mb-4 text-sm">
-                <button type="button" data-mode="files" aria-pressed="true" class="px-3 py-1 rounded font-medium transition-colors bg-background text-foreground shadow-sm">Files</button>
-                <button type="button" data-mode="text" aria-pressed="false" class="px-3 py-1 rounded font-medium transition-colors text-muted-foreground hover:text-foreground">Text</button>
+    <!-- Share -->
+    <main id="sharePage" class="hidden space-y-5">
+        <form id="composerForm" novalidate>
+            <section id="composer" class="card" aria-label="New share">
+                <div id="composerTabs" role="tablist" aria-label="What to share" class="flex gap-1 border-b border-border px-2 sm:px-3">
+                    <button type="button" role="tab" id="filesTab" data-tab="files" aria-controls="filesPanel" aria-selected="false" tabindex="-1" class="-mb-px min-h-11 border-b-2 border-transparent px-3 text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-selected:border-primary aria-selected:text-foreground">Files</button><button type="button" role="tab" id="textTab" data-tab="text" aria-controls="textPanel" aria-selected="false" tabindex="-1" class="-mb-px min-h-11 border-b-2 border-transparent px-3 text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-selected:border-primary aria-selected:text-foreground">Text</button><button type="button" role="tab" id="linkTab" data-tab="link" aria-controls="linkPanel" aria-selected="false" tabindex="-1" class="-mb-px min-h-11 border-b-2 border-transparent px-3 text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-selected:border-primary aria-selected:text-foreground">Link</button>
+                </div>
+                <div class="flex flex-col gap-4 p-4 sm:p-5">
+                    <div id="filesPanel" role="tabpanel" aria-labelledby="filesTab" class="space-y-3">
+                        <button type="button" id="dropZone" class="flex w-full flex-col items-center justify-center rounded-lg border-2 border-dashed border-input px-4 py-5 text-center transition-colors hover:border-primary hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:py-10">
+                            <svg class="mb-3 h-8 w-8 text-primary" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 16a4 4 0 0 1-.9-7.9 5 5 0 0 1 9.8-2.1H16a5 5 0 0 1 1 9.9M15 13l-3-3-3 3M12 10v10"/></svg>
+                            <span class="text-sm font-medium">Choose files<span class="hidden sm:inline">, drop them anywhere, or paste</span></span>
+                            <span class="hint mt-1">Up to <span id="maxFileSize"></span> each. They upload right away.</span>
+                        </button>
+                        <input type="file" id="fileInput" multiple class="hidden" aria-label="Files to upload" tabindex="-1">
+                        <ul id="stagedFiles" class="hidden divide-y divide-border rounded-md border border-border" aria-label="Files waiting to be uploaded"></ul>
+                        <div>
+                            <div class="flex flex-wrap items-center gap-x-3">
+                                <label id="filePasswordLabel" class="inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm md:min-h-8"><input id="filePasswordToggle" type="checkbox" class="check">Protect with a password</label>
+                                <span id="filePasswordUnavailable" class="hint hidden">Unavailable: browsers only encrypt on HTTPS pages (or localhost).</span>
+                            </div>
+                            <div id="filePasswordRow" class="mt-1 hidden space-y-1.5">
+                                <div class="flex max-w-sm gap-2">
+                                    <input id="filePassword" type="password" autocomplete="new-password" aria-label="Password for the files" aria-describedby="filePasswordError filePasswordHint" placeholder="Password" class="field min-w-0 flex-1">
+                                    <button type="button" id="filePasswordShow" class="btn w-16" aria-label="Show password">Show</button>
+                                </div>
+                                <p id="filePasswordError" role="alert" class="hidden text-sm text-red-700 dark:text-red-300">Enter a password to upload these files.</p>
+                                <p id="filePasswordHint" class="hint">Files are encrypted in your browser, names included. A lost password can't be recovered.</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="textPanel" role="tabpanel" aria-labelledby="textTab" class="hidden space-y-3">
+                        <textarea id="pasteContent" rows="10" spellcheck="false" aria-label="Paste content" aria-describedby="pasteKeysHint" placeholder="Paste or type text, or drop a text file here" class="field w-full resize-y py-2 font-mono" style="tab-size: 4"></textarea>
+                        <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+                            <input id="pasteFilename" type="text" placeholder="paste.txt" aria-label="Filename (optional)" autocapitalize="none" spellcheck="false" class="field w-full font-mono sm:w-56">
+                            <select id="pasteLanguage" aria-label="Language" class="field w-36"></select>
+                            <label id="pasteEncryptLabel" class="inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm"><input id="pasteEncrypt" type="checkbox" class="check">Encrypt</label>
+                            <span id="pasteEncryptUnavailable" class="hint hidden">Needs HTTPS</span>
+                            <span id="pasteStats" class="ml-auto text-xs tabular-nums text-muted-foreground"></span>
+                        </div>
+                        <p id="pasteEncryptHint" class="hint hidden rounded-md border border-border bg-secondary/50 px-3 py-2">Encrypted in your browser: the server only stores ciphertext. The key exists only in the share link (after the <span class="font-mono">#</span>), so anyone with the link can read the paste, and if you lose the link the paste is gone for good.</p>
+                        <p id="pasteNotice" role="alert" class="alert-error hidden"></p>
+                        <p id="pasteKeysHint" class="hint hidden md:block"><kbd>Tab</kbd> indents, <kbd>Shift+Tab</kbd> outdents, <kbd>Esc</kbd> then <kbd>Tab</kbd> leaves the editor, <kbd id="pasteSubmitKeys">Ctrl+Enter</kbd> creates the paste.</p>
+                    </div>
+
+                    <div id="linkPanel" role="tabpanel" aria-labelledby="linkTab" class="hidden">
+                        <div class="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_18rem]">
+                            <div>
+                                <label for="urlInput" class="mb-1.5 block text-sm font-medium">Link to shorten</label>
+                                <input type="text" id="urlInput" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://example.com/a/long/address" class="field w-full">
+                            </div>
+                            <div>
+                                <label for="customCode" class="mb-1.5 block text-sm font-medium">Custom code <span class="font-normal text-muted-foreground">(optional)</span></label>
+                                <div class="flex">
+                                    <span id="shortPrefix" class="inline-flex min-w-0 max-w-[55%] items-center overflow-hidden whitespace-nowrap rounded-l-md border border-r-0 border-input bg-secondary px-2 text-xs text-muted-foreground"></span>
+                                    <input type="text" id="customCode" maxlength="20" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="my-link" class="field min-w-0 flex-1 rounded-l-none">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <p id="composerError" role="alert" class="alert-error hidden"></p>
+
+                    <div class="flex flex-wrap items-end gap-x-6 gap-y-3 border-t border-border pt-4">
+                        <div id="expiryOptions"></div>
+                        <div id="viewOptions"></div>
+                        <button type="submit" id="uploadBtn" class="btn btn-primary ml-auto hidden w-full sm:w-auto"></button>
+                        <button type="submit" id="pasteBtn" class="btn btn-primary ml-auto hidden w-full sm:w-auto">Create paste</button>
+                        <button type="submit" id="shortenBtn" class="btn btn-primary ml-auto hidden w-full sm:w-auto">Shorten link</button>
+                    </div>
+                </div>
+            </section>
+        </form>
+
+        <div id="results" class="space-y-3 empty:hidden"></div>
+
+        <section id="library" class="card scroll-mt-4" aria-labelledby="libraryTitle">
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-1.5 pt-3 sm:px-5">
+                <h2 id="libraryTitle" tabindex="-1" class="rounded-sm text-base font-semibold focus:outline-none">Library</h2>
+                <div id="statsLine" class="hidden flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+                    <span class="inline-flex items-center gap-2">
+                        <span id="statsBar" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100" class="h-1.5 w-20 overflow-hidden rounded-full bg-foreground/10"><span class="block h-full rounded-full"></span></span>
+                        <span id="statsStorage"></span>
+                    </span>
+                    <span id="statsExpiry"></span>
+                </div>
+                <button type="button" id="libraryRefresh" class="icon-btn -mr-2 ml-auto" aria-label="Refresh" title="Refresh"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg></button>
             </div>
-            <form id="uploadForm" enctype="multipart/form-data">
-                <!-- Drop Zone -->
-                <div 
-                    id="dropZone" 
-                    class="border-2 border-dashed border-input rounded-lg p-10 text-center cursor-pointer transition-colors hover:border-primary hover:bg-accent/50 mb-4 focus:outline-none"
-                >
-                    <div class="flex flex-col items-center justify-center space-y-3">
-                        <div class="rounded-full bg-primary/10 p-3">
-                            <svg class="w-8 h-8 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path>
-                            </svg>
-                        </div>
-                        <div class="text-center">
-                            <p class="text-sm font-medium text-foreground mb-1">
-                                Drop files here, click to browse, or paste
-                            </p>
-                            <p class="text-xs text-muted-foreground">
-                                Up to <span id="maxFileSizeDisplay">100</span> MB per file, <span id="maxFilesDisplay">20</span> files at a time
-                            </p>
-                        </div>
-                    </div>
-                    <input type="file" id="fileInput" name="files" multiple class="hidden">
-                </div>
 
-                <!-- Text Paste -->
-                <div id="pastePanel" class="hidden mb-4 space-y-3">
-                    <textarea id="pasteContent" rows="10" spellcheck="false" aria-label="Paste content" aria-describedby="pasteKeysHint" placeholder="Paste or type text, or drop a text file here" class="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground font-mono text-sm resize-y focus:outline-none focus:ring-2 focus:ring-ring" style="tab-size: 4"></textarea>
-                    <div class="flex flex-wrap items-center gap-3">
-                        <input id="pasteFilename" type="text" placeholder="paste.txt" aria-label="Filename (optional)" class="flex-1 min-w-0 sm:flex-none sm:w-56 px-3 py-1.5 border border-input rounded-md bg-background text-foreground font-mono text-sm focus:outline-none focus:ring-2 focus:ring-ring">
-                        <select id="pasteLanguage" aria-label="Language" class="px-3 py-1.5 border border-input rounded-md bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring"></select>
-                        <label class="flex items-center gap-2 text-sm">
-                            <input id="pasteEncrypt" type="checkbox" class="h-4 w-4 accent-blue-600">
-                            Encrypt
-                        </label>
-                        <span id="pasteStats" class="sm:ml-auto text-xs text-muted-foreground tabular-nums" aria-live="polite"></span>
-                        <button type="submit" id="pasteBtn" class="bg-primary text-primary-foreground hover:bg-primary/90 font-medium py-1.5 px-4 rounded-md text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed">Create paste</button>
-                    </div>
-                    <p id="pasteEncryptHint" class="hidden text-xs text-muted-foreground bg-secondary/50 border border-border rounded-md px-3 py-2">
-                        Encrypted in your browser before upload: the server only stores ciphertext and can't read it. The key exists only in the share link (after the <span class="font-mono">#</span>), so anyone with the link can read the paste, and if you lose the link the paste is gone for good.
-                    </p>
-                    <p id="pasteNotice" role="alert" class="hidden bg-destructive/10 border-destructive/50 text-destructive rounded-lg border px-3 py-2 text-sm"></p>
-                    <p id="pasteKeysHint" class="text-xs text-muted-foreground">
-                        <kbd class="font-mono">Tab</kbd> indents, <kbd class="font-mono">Shift+Tab</kbd> outdents, <kbd class="font-mono">Esc</kbd> then <kbd class="font-mono">Tab</kbd> leaves the editor, <kbd id="pasteSubmitKeys" class="font-mono">Ctrl+Enter</kbd> creates the paste.
-                    </p>
-                </div>
-                <div id="fileSizeError" class="hidden bg-destructive/10 border-destructive/50 text-destructive rounded-lg border p-4 text-sm mb-4"></div>
-
-                <!-- Expiration Options -->
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-3 text-sm">
-                    <div id="ttlControls" class="flex flex-wrap items-center gap-2 transition-opacity">
-                        <label for="ttlValue" class="text-muted-foreground">Expires after</label>
-                        <input id="ttlValue" type="number" min="1" value="3" class="w-20 px-3 py-1.5 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring" />
-                        <select id="ttlUnit" aria-label="Time unit" class="px-3 py-1.5 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring">
-                            <option value="minutes">Minutes</option>
-                            <option value="hours" selected>Hours</option>
-                            <option value="days">Days</option>
-                        </select>
-                        <span id="maxTtlHint" class="hidden text-xs text-muted-foreground"></span>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-x-4 gap-y-3 sm:ml-auto">
-                        <div class="flex items-center gap-2">
-                            <label for="maxViews" class="text-muted-foreground">Max views</label>
-                            <select id="maxViews" class="px-3 py-1.5 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring">
-                                <option value="0" selected>Unlimited</option>
-                                <option value="1">1 (burn after reading)</option>
-                                <option value="2">2</option>
-                                <option value="5">5</option>
-                                <option value="10">10</option>
-                                <option value="custom">Custom…</option>
-                            </select>
-                            <input id="maxViewsCustom" type="number" min="1" max="1000" value="3" disabled aria-label="Custom max views" class="hidden w-20 px-3 py-1.5 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring" />
-                        </div>
-                        <div id="permanentRow" class="flex items-center gap-2">
-                            <input id="permanent" type="checkbox" class="h-4 w-4 accent-blue-600">
-                            <label for="permanent">Keep forever</label>
-                        </div>
-                    </div>
-                </div>
-            </form>
-        </div>
-
-        <!-- Upload Results -->
-        <div id="results" class="space-y-4 mb-6 empty:hidden"></div>
-
-        <div id="curlCard" class="bg-card text-card-foreground rounded-lg border border-border shadow-sm mb-6 p-6 hidden">
-            <div class="flex items-center justify-between gap-3 mb-2">
-                <h3 class="text-sm font-semibold">Upload with curl</h3>
-                <button id="copyCurlBtn" type="button" class="text-xs px-3 py-1.5 border border-input rounded-md hover:bg-accent transition-colors">Copy command</button>
+            <div id="libraryError" class="hidden px-4 pt-2 sm:px-5">
+                <div role="alert" class="alert-error flex items-center gap-3"><span id="libraryErrorText" class="min-w-0 flex-1"></span><button type="button" id="libraryRetry" class="btn">Try again</button></div>
             </div>
-            <pre class="text-xs text-muted-foreground bg-secondary/50 border border-border rounded-md p-3 whitespace-pre-wrap break-all"><code id="curlCommand"></code></pre>
-            <div id="curlPasteRow" class="hidden mt-4">
-                <div class="flex items-center justify-between gap-3 mb-2">
-                    <h3 class="text-sm font-semibold">Paste command output</h3>
-                    <button id="copyCurlPasteBtn" type="button" class="text-xs px-3 py-1.5 border border-input rounded-md hover:bg-accent transition-colors">Copy command</button>
-                </div>
-                <pre class="text-xs text-muted-foreground bg-secondary/50 border border-border rounded-md p-3 whitespace-pre-wrap break-all"><code id="curlPasteCommand"></code></pre>
-                <p class="text-xs text-muted-foreground mt-2">Prints the paste link. Add <span class="font-mono">?filename=notes.md</span> for highlighting, or <span class="font-mono">?max_views=1</span> to burn after reading.</p>
-            </div>
-        </div>
 
-        <!-- URL Shortener Card -->
-        <div id="urlShortenerCard" class="bg-card text-card-foreground rounded-lg border border-border shadow-sm mb-6 p-6 hidden">
-            <h2 class="text-xl font-semibold mb-4">URL Shortener</h2>
-            <form id="shortenForm">
-                <div class="mb-4">
-                    <label for="urlInput" class="block text-sm font-medium mb-2">URL</label>
-                    <input 
-                        type="url" 
-                        id="urlInput" 
-                        name="url"
-                        required
-                        placeholder="https://example.com"
-                        class="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
-                    >
+            <div id="libraryTools" class="flex flex-wrap items-center gap-2 border-b border-border px-4 pb-3 pt-0.5 sm:px-5">
+                <div id="libraryKinds" role="radiogroup" aria-label="Show" class="flex flex-wrap gap-1.5"></div>
+                <div class="flex w-full flex-wrap items-center gap-2 md:ml-auto md:w-auto">
+                    <select id="libraryKey" aria-label="Uploaded by" class="field hidden min-w-0 flex-1 md:w-36 md:flex-none"></select>
+                    <input id="librarySearch" type="search" placeholder="Search" aria-label="Search the library" autocomplete="off" class="field min-w-0 flex-1 md:w-48 md:flex-none">
                 </div>
-                <div class="mb-4">
-                    <label for="customCodeInput" class="block text-sm font-medium mb-2">Custom short code (optional)</label>
-                    <input 
-                        type="text" 
-                        id="customCodeInput" 
-                        name="custom_code"
-                        placeholder="e.g., my-link"
-                        pattern="[a-zA-Z0-9_-]+"
-                        minlength="3"
-                        maxlength="20"
-                        class="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
-                    >
-                    <p class="text-xs text-muted-foreground mt-1">3-20 characters, letters, numbers, hyphens, and underscores only</p>
-                </div>
-                <div class="mb-4">
-                    <label for="urlTtl" class="block text-sm font-medium mb-2">Expires</label>
-                    <select id="urlTtl" class="w-full sm:w-auto px-3 py-2 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2">
-                        <option value="" selected>Never</option>
-                        <option value="3600">1 hour</option>
-                        <option value="86400">1 day</option>
-                        <option value="604800">7 days</option>
-                        <option value="2592000">30 days</option>
+                <div class="flex w-full items-center gap-2 md:hidden">
+                    <label class="inline-flex min-h-10 items-center gap-2 pl-1 text-sm"><input id="selectAllMobile" type="checkbox" class="check">Select all</label>
+                    <select id="librarySort" aria-label="Sort by" class="field ml-auto">
+                        <option value="created:desc">Newest first</option>
+                        <option value="created:asc">Oldest first</option>
+                        <option value="name:asc">Name, A to Z</option>
+                        <option value="name:desc">Name, Z to A</option>
+                        <option value="size:desc">Largest first</option>
+                        <option value="size:asc">Smallest first</option>
+                        <option value="expires:asc">Expiring soonest</option>
+                        <option value="expires:desc">Expiring last</option>
                     </select>
                 </div>
-                <div id="urlError" class="hidden bg-destructive/10 border-destructive/50 text-destructive rounded-lg border p-4 text-sm mb-4"></div>
-
-                <!-- Shorten Button -->
-                <button 
-                    type="submit" 
-                    id="shortenBtn"
-                    class="w-full bg-primary text-primary-foreground hover:bg-primary/90 font-medium py-2 px-4 rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center"
-                >
-                    <svg id="shortenIcon" class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
-                    </svg>
-                    <span id="shortenText">Shorten URL</span>
-                    <svg id="shortenSpinner" class="hidden w-4 h-4 mr-2 animate-spin" fill="none" viewBox="0 0 24 24">
-                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                    </svg>
-                </button>
-            </form>
-            <div id="shortenResult" class="mt-4 empty:hidden"></div>
-        </div>
-
-        <!-- Admin Panel Card -->
-        <div id="adminCard" class="bg-card text-card-foreground rounded-lg border border-border shadow-sm mb-6 p-6 hidden">
-            <h2 class="text-xl font-semibold mb-4">Admin</h2>
-
-            <!-- Storage Stats -->
-            <div id="statsStrip" class="hidden grid grid-cols-2 sm:grid-cols-5 gap-3 mb-6" aria-label="Storage stats"></div>
-            
-            <!-- Tabs -->
-            <div class="flex space-x-4 mb-6 border-b border-border">
-                <button 
-                    id="filesTab" 
-                    class="px-4 py-2 text-sm font-medium border-b-2 border-primary text-primary cursor-pointer transition-colors"
-                    data-tab="files"
-                >
-                    Files
-                </button>
-                <button 
-                    id="urlsTab" 
-                    class="px-4 py-2 text-sm font-medium border-b-2 border-transparent text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
-                    data-tab="urls"
-                >
-                    Short URLs
-                </button>
-                <button 
-                    id="keysTab" 
-                    class="px-4 py-2 text-sm font-medium border-b-2 border-transparent text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
-                    data-tab="keys"
-                >
-                    API keys
-                </button>
             </div>
 
-            <!-- Files Tab Content -->
-            <div id="filesTabContent" class="space-y-4">
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                    <p class="text-sm text-muted-foreground">Total files: <span id="filesCount">0</span></p>
-                    <div class="flex items-center gap-2 w-full sm:w-auto">
-                        <input id="filesSearch" type="search" placeholder="Search filename or hash" aria-label="Search files" class="flex-1 sm:w-56 px-3 py-1 border border-input rounded-md bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring">
-                        <button 
-                            id="refreshFilesBtn" 
-                            class="bg-secondary text-secondary-foreground hover:bg-secondary/80 font-medium py-1 px-3 rounded-md text-sm transition-colors"
-                        >
-                            Refresh
-                        </button>
-                    </div>
-                </div>
-                <div id="filesBulkBar" class="hidden flex flex-wrap items-center gap-2 rounded-md border border-border bg-secondary/50 px-3 py-2 text-sm">
-                    <span id="filesSelectedCount" class="font-medium mr-auto"></span>
-                    <button type="button" id="filesBulkExpiryBtn" class="bg-card border border-input hover:bg-accent py-1 px-3 rounded-md transition-colors disabled:opacity-50">Set expiry</button>
-                    <button type="button" id="filesBulkDeleteBtn" class="bg-destructive text-destructive-foreground hover:bg-destructive/90 py-1 px-3 rounded-md transition-colors disabled:opacity-50">Delete selected</button>
-                    <button type="button" id="filesBulkClearBtn" class="text-muted-foreground hover:text-foreground py-1 px-2 rounded-md transition-colors">Clear</button>
-                </div>
-                <div id="filesBulkStatus" role="status" class="hidden rounded-lg border p-3 text-sm"></div>
-                <div id="filesContainer" class="border border-border rounded-lg overflow-hidden">
-                    <div class="bg-secondary/50 px-4 py-3 text-sm font-semibold flex items-center gap-3">
-                        <input id="filesSelectAll" type="checkbox" class="h-4 w-4 accent-blue-600 shrink-0" aria-label="Select all shown files">
-                        <div class="flex-1 min-w-0 grid grid-cols-12 gap-2 sm:gap-4">
-                            <div class="col-span-4 sm:col-span-3">Filename</div>
-                            <div class="hidden sm:block col-span-2">Uploaded</div>
-                            <div class="hidden sm:block col-span-2">Size</div>
-                            <div class="col-span-3 sm:col-span-2">Status</div>
-                            <div class="col-span-5 sm:col-span-3 text-right">Actions</div>
-                        </div>
-                    </div>
-                    <div id="filesList" class="divide-y divide-border">
-                        <div class="px-4 py-8 text-center text-muted-foreground text-sm">Loading files...</div>
-                    </div>
-                </div>
+            <div id="bulkBar" role="group" aria-label="Selected items" class="sticky top-0 z-10 hidden flex-wrap items-center gap-2 border-b border-border bg-secondary px-4 py-2 sm:px-5">
+                <span id="bulkCount" role="status" class="mr-auto text-sm font-medium"></span>
+                <button type="button" id="bulkShare" class="btn">Share as one link</button>
+                <button type="button" id="bulkExpiry" class="btn">Set expiry</button>
+                <button type="button" id="bulkDelete" class="btn text-red-700 dark:text-red-400">Delete</button>
+                <button type="button" id="bulkClear" class="btn btn-ghost">Clear</button>
             </div>
 
-            <!-- URLs Tab Content -->
-            <div id="urlsTabContent" class="space-y-4 hidden">
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                    <p class="text-sm text-muted-foreground">Total URLs: <span id="urlsCount">0</span></p>
-                    <div class="flex items-center gap-2 w-full sm:w-auto">
-                        <input id="urlsSearch" type="search" placeholder="Search code or URL" aria-label="Search short URLs" class="flex-1 sm:w-56 px-3 py-1 border border-input rounded-md bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring">
-                        <button 
-                            id="refreshUrlsBtn" 
-                            class="bg-secondary text-secondary-foreground hover:bg-secondary/80 font-medium py-1 px-3 rounded-md text-sm transition-colors"
-                        >
-                            Refresh
-                        </button>
+            <p id="libraryLoading" class="px-4 py-12 text-center text-sm text-muted-foreground">Loading…</p>
+
+            <div id="libraryTable" role="table" aria-labelledby="libraryTitle" class="hidden">
+                <div id="libraryHead" role="rowgroup" class="hidden border-b border-border text-xs font-medium text-muted-foreground md:block">
+                    <div role="row" class="grid grid-cols-[2rem_2.5rem_minmax(0,1fr)_4.5rem_6.5rem_6.5rem_6.75rem] items-center gap-x-4 px-2">
+                        <div role="columnheader"><label class="flex h-9 w-8 cursor-pointer items-center justify-center"><input id="selectAll" type="checkbox" class="check" aria-label="Select all"></label></div>
+                        <div role="columnheader"><span class="sr-only">Type</span></div>
+                        <div role="columnheader"><button type="button" data-sort="name" class="-mx-1 inline-flex min-h-9 items-center gap-1 rounded-sm px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Name<span data-arrow aria-hidden="true"></span></button></div>
+                        <div role="columnheader" class="text-right"><button type="button" data-sort="size" class="-mx-1 inline-flex min-h-9 items-center gap-1 rounded-sm px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Size<span data-arrow aria-hidden="true"></span></button></div>
+                        <div role="columnheader"><button type="button" data-sort="created" class="-mx-1 inline-flex min-h-9 items-center gap-1 rounded-sm px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Uploaded<span data-arrow aria-hidden="true"></span></button></div>
+                        <div role="columnheader"><button type="button" data-sort="expires" class="-mx-1 inline-flex min-h-9 items-center gap-1 rounded-sm px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Expires<span data-arrow aria-hidden="true"></span></button></div>
+                        <div role="columnheader"><span class="sr-only">Actions</span></div>
                     </div>
                 </div>
-                <div id="urlsBulkBar" class="hidden flex flex-wrap items-center gap-2 rounded-md border border-border bg-secondary/50 px-3 py-2 text-sm">
-                    <span id="urlsSelectedCount" class="font-medium mr-auto"></span>
-                    <button type="button" id="urlsBulkDeleteBtn" class="bg-destructive text-destructive-foreground hover:bg-destructive/90 py-1 px-3 rounded-md transition-colors disabled:opacity-50">Delete selected</button>
-                    <button type="button" id="urlsBulkClearBtn" class="text-muted-foreground hover:text-foreground py-1 px-2 rounded-md transition-colors">Clear</button>
-                </div>
-                <div id="urlsBulkStatus" role="status" class="hidden rounded-lg border p-3 text-sm"></div>
-                <div id="urlsContainer" class="border border-border rounded-lg overflow-hidden">
-                    <div class="bg-secondary/50 px-4 py-3 text-sm font-semibold flex items-center gap-3">
-                        <input id="urlsSelectAll" type="checkbox" class="h-4 w-4 accent-blue-600 shrink-0" aria-label="Select all shown short URLs">
-                        <div class="flex-1 min-w-0 grid grid-cols-12 gap-2 sm:gap-4">
-                            <div class="col-span-3 sm:col-span-2">Short Code</div>
-                            <div class="col-span-3">Original URL</div>
-                            <div class="hidden sm:block col-span-2">Created</div>
-                            <div class="hidden sm:block col-span-1 text-right">Clicks</div>
-                            <div class="col-span-3 sm:col-span-2">Expires</div>
-                            <div class="col-span-3 sm:col-span-2 text-right">Actions</div>
-                        </div>
-                    </div>
-                    <div id="urlsList" class="divide-y divide-border">
-                        <div class="px-4 py-8 text-center text-muted-foreground text-sm">Loading URLs...</div>
-                    </div>
+                <div id="libraryList" role="rowgroup"></div>
+                <div id="libraryMore" class="hidden py-4 text-center text-sm text-muted-foreground">Loading more…</div>
+            </div>
+
+            <div id="libraryEmpty" class="hidden border-t border-border px-4 py-12 text-center">
+                <p class="text-sm font-medium">Nothing shared yet</p>
+                <p class="mx-auto mt-1 max-w-sm text-sm text-muted-foreground">Files, pastes and short links you create show up here until they expire.</p>
+                <div class="mt-4 flex justify-center gap-2">
+                    <button type="button" data-compose="files" class="btn">Choose files</button>
+                    <button type="button" data-compose="text" class="btn">Paste text</button>
                 </div>
             </div>
-            <!-- API Keys Tab Content -->
-            <div id="keysTabContent" class="space-y-4 hidden">
-                <p class="text-sm text-muted-foreground">
-                    Give apps like ShareX or Raycast their own key instead of your password. Send it in the <span class="font-mono">x-api-key</span> header. <strong class="font-medium text-foreground">Upload</strong> keys can upload files, create pastes and shorten links; <strong class="font-medium text-foreground">Full</strong> keys can also list, change and delete what's stored. No key can create other keys. Revoking one stops it immediately.
-                </p>
-                <form id="keyForm" class="flex flex-wrap items-end gap-3">
-                    <div class="flex-1 min-w-[12rem]">
-                        <label for="keyName" class="block text-sm font-medium mb-1">Name</label>
-                        <input id="keyName" type="text" required maxlength="64" placeholder="e.g. Raycast on laptop" class="w-full px-3 py-1.5 border border-input rounded-md bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring">
+            <div id="libraryNoMatch" class="hidden px-4 py-12 text-center">
+                <p id="libraryNoMatchText" class="break-words text-sm font-medium"></p>
+                <button type="button" id="libraryClear" class="btn mt-4">Clear search and filters</button>
+            </div>
+        </section>
+    </main>
+
+    <!-- Developer -->
+    <main id="developerPage" class="hidden space-y-5">
+        <section class="card p-4 sm:p-5" aria-labelledby="curlTitle">
+            <h2 id="curlTitle" class="text-base font-semibold">Command line</h2>
+            <p class="mb-4 mt-1 text-sm text-muted-foreground">Copied commands carry temporary credentials that work for 5 minutes. For scripts, create an API key.</p>
+            <div class="space-y-4">
+                <div>
+                    <div class="mb-1.5 flex items-center justify-between gap-3">
+                        <h3 class="text-sm font-medium">Upload a file</h3>
+                        <button type="button" data-curl="upload" class="btn" aria-label="Copy command: Upload a file">Copy command</button>
+                    </div>
+                    <pre class="whitespace-pre-wrap break-all rounded-md border border-border bg-secondary/50 p-3 text-xs"><code id="curl-upload"></code></pre>
+                    
+                </div>
+                <div>
+                    <div class="mb-1.5 flex items-center justify-between gap-3">
+                        <h3 class="text-sm font-medium">Paste command output</h3>
+                        <button type="button" data-curl="paste" class="btn" aria-label="Copy command: Paste command output">Copy command</button>
+                    </div>
+                    <pre class="whitespace-pre-wrap break-all rounded-md border border-border bg-secondary/50 p-3 text-xs"><code id="curl-paste"></code></pre>
+                    <p class="hint mt-1.5">Prints the paste link. Add <span class="font-mono">?filename=notes.md</span> for highlighting, or <span class="font-mono">?max_views=1</span> to burn after reading.</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="card" aria-labelledby="keysTitle">
+            <div class="p-4 sm:p-5">
+                <h2 id="keysTitle" class="text-base font-semibold">API keys</h2>
+                <p class="mb-4 mt-1 max-w-2xl text-sm text-muted-foreground">Give apps such as ShareX or Raycast their own key instead of your password, sent in the <span class="font-mono">x-api-key</span> header. Upload keys can only add things; full keys can also list, change and delete them.</p>
+                <form id="keyForm" class="grid grid-cols-2 items-end gap-3 sm:flex">
+                    <div class="col-span-2 sm:flex-1">
+                        <label for="keyName" class="mb-1.5 block text-sm font-medium">Name</label>
+                        <input id="keyName" type="text" required maxlength="64" autocomplete="off" placeholder="Raycast on laptop" class="field w-full">
                     </div>
                     <div>
-                        <label for="keyScope" class="block text-sm font-medium mb-1">Access</label>
-                        <select id="keyScope" class="px-3 py-1.5 border border-input rounded-md bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring">
-                            <option value="upload" selected>Upload</option>
-                            <option value="full">Full</option>
-                        </select>
+                        <label for="keyScope" class="mb-1.5 block text-sm font-medium">Access</label>
+                        <select id="keyScope" class="field w-full"><option value="upload" selected>Upload</option><option value="full">Full</option></select>
                     </div>
                     <div>
-                        <label for="keyTtl" class="block text-sm font-medium mb-1">Expires</label>
-                        <select id="keyTtl" class="px-3 py-1.5 border border-input rounded-md bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring">
+                        <label for="keyTtl" class="mb-1.5 block text-sm font-medium">Expires</label>
+                        <select id="keyTtl" class="field w-full">
                             <option value="" selected>Never</option>
                             <option value="86400">1 day</option>
                             <option value="604800">7 days</option>
@@ -379,132 +259,144 @@
                             <option value="31536000">1 year</option>
                         </select>
                     </div>
-                    <button type="submit" id="keyCreateBtn" class="bg-primary text-primary-foreground hover:bg-primary/90 font-medium py-1.5 px-4 rounded-md text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed">Create key</button>
+                    <button type="submit" id="keyCreate" class="btn btn-primary col-span-2">Create key</button>
                 </form>
-                <div id="keyError" role="alert" class="hidden bg-destructive/10 border-destructive/50 text-destructive rounded-lg border px-3 py-2 text-sm"></div>
-                <div id="keyReveal" class="hidden rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 p-4 space-y-2">
-                    <div class="flex items-center justify-between gap-3">
-                        <p class="text-sm font-medium">New key for <span id="keyRevealName"></span></p>
-                        <button type="button" id="keyRevealClose" class="text-xs text-muted-foreground hover:text-foreground">Done</button>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <code id="keyRevealToken" class="flex-1 min-w-0 break-all text-xs font-mono bg-background border border-border rounded-md px-3 py-2"></code>
-                        <span id="keyRevealCopy"></span>
-                    </div>
-                    <p class="text-xs text-muted-foreground">Copy it now: it isn't stored and won't be shown again.</p>
-                </div>
-                <div class="flex items-center justify-between gap-3">
-                    <p class="text-sm text-muted-foreground">Total keys: <span id="keysCount">0</span></p>
-                    <button id="refreshKeysBtn" class="bg-secondary text-secondary-foreground hover:bg-secondary/80 font-medium py-1 px-3 rounded-md text-sm transition-colors">Refresh</button>
-                </div>
-                <div class="border border-border rounded-lg overflow-hidden">
-                    <div class="bg-secondary/50 px-4 py-3 text-sm font-semibold grid grid-cols-12 gap-2 sm:gap-4">
-                        <div class="col-span-5 sm:col-span-3">Name</div>
-                        <div class="col-span-3 sm:col-span-2">Access</div>
-                        <div class="hidden sm:block col-span-2">Created</div>
-                        <div class="hidden sm:block col-span-2">Last used</div>
-                        <div class="col-span-3 sm:col-span-2">Expires</div>
-                        <div class="col-span-1 text-right"></div>
-                    </div>
-                    <div id="keysList" class="divide-y divide-border">
-                        <div class="px-4 py-8 text-center text-muted-foreground text-sm">Loading keys...</div>
+                <p id="keyError" role="alert" class="alert-error mt-3 hidden"></p>
+                <div id="newKey" class="mt-4 hidden rounded-md border border-green-600/40 bg-green-600/10 p-4">
+                    <p class="mb-2 text-sm font-medium">New key for <span id="newKeyName"></span></p>
+                    <code id="newKeyToken" class="block break-all rounded-md border border-border bg-background px-3 py-2 font-mono text-xs"></code>
+                    <p class="my-2 text-sm">Copy it now. It isn't stored and won't be shown again.</p>
+                    <div class="flex gap-2">
+                        <button type="button" id="newKeyCopy" data-copied="Key copied" class="btn btn-primary">Copy key</button>
+                        <button type="button" id="newKeyDone" class="btn">Done</button>
                     </div>
                 </div>
             </div>
-        </div>
+            <p id="keysEmpty" class="hidden border-t border-border px-4 py-10 text-center text-sm text-muted-foreground">No API keys yet</p>
+            <table id="keysTable" class="hidden w-full border-t border-border text-sm">
+                <thead class="hidden border-b border-border text-left text-xs text-muted-foreground md:table-header-group">
+                    <tr>
+                        <th scope="col" class="px-4 py-2 font-medium">Name</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Access</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Last used</th>
+                        <th scope="col" class="px-3 py-2 text-right font-medium">Uploads</th>
+                        <th scope="col" class="px-3 py-2 text-right font-medium">Data</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Expires</th>
+                        <th scope="col"><span class="sr-only">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody id="keysBody" class="block md:table-row-group"></tbody>
+            </table>
+        </section>
+    </main>
+</div>
 
-        <!-- File Viewer Modal -->
-        <div id="fileViewerModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div class="bg-card rounded-lg max-w-4xl w-full max-h-[90vh] overflow-hidden flex flex-col border border-border shadow-lg">
-                <!-- Modal Header -->
-                <div class="bg-secondary/50 px-6 py-4 border-b border-border flex items-center justify-between">
-                    <div>
-                        <h3 class="text-lg font-semibold text-foreground">File Preview</h3>
-                        <p id="fileViewerName" class="text-sm text-muted-foreground mt-1"></p>
-                    </div>
-                    <button 
-                        data-close-viewer
-                        class="text-muted-foreground hover:text-foreground transition-colors"
-                    >
-                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-                        </svg>
-                    </button>
-                </div>
-                
-                <!-- Modal Content -->
-                <div id="fileViewerContent" class="flex-1 overflow-auto bg-background">
-                    <!-- Content will be loaded here -->
-                </div>
-                
-                <!-- Modal Footer -->
-                <div class="bg-secondary/50 px-6 py-4 border-t border-border flex items-center justify-between">
-                    <a id="fileViewerDownloadLink" href="#" target="_blank" rel="noopener noreferrer" class="bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium transition-colors">
-                        Download
-                    </a>
-                    <button 
-                        data-close-viewer
-                        class="bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium transition-colors"
-                    >
-                        Close
-                    </button>
+<!-- Clicks and drops pass through the overlay to the page below -->
+<div id="dropOverlay" class="pointer-events-none fixed inset-0 z-50 hidden border-4 border-primary bg-primary/10">
+    <p class="absolute inset-x-0 bottom-8 text-center"><span id="dropMessage" class="rounded-md bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground shadow-lg"></span></p>
+</div>
+
+<div id="toasts" role="status" aria-live="polite" class="pointer-events-none fixed inset-x-4 bottom-4 z-40 flex flex-col items-center gap-2"></div>
+
+<dialog id="previewDialog" class="max-w-3xl" aria-labelledby="previewName">
+        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
+            <h2 id="previewName" class="min-w-0 flex-1 truncate text-base font-semibold"></h2>
+            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="previewBody" class="min-h-0 flex-1 overflow-auto bg-background"></div>
+        <div class="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
+            <span id="previewMeta" class="hint mr-auto"></span>
+            <a id="previewOpen" target="_blank" rel="noopener noreferrer" class="btn">Open share page</a>
+            <a id="previewDownload" download class="btn btn-primary">Download</a>
+        </div>
+</dialog>
+
+<dialog id="expiryDialog" class="max-w-md" aria-labelledby="expiryTitle">
+        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
+            <h2 id="expiryTitle" class="min-w-0 flex-1 truncate text-base font-semibold">Change expiry</h2>
+            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <form id="expiryForm" novalidate>
+            <div class="space-y-4 px-5 py-4">
+                <p id="expiryNow" class="break-words text-sm text-muted-foreground"></p>
+                <div id="expiryPicker"></div>
+                <p id="expiryError" role="alert" class="alert-error hidden"></p>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
+                <button type="button" data-close class="btn">Cancel</button>
+                <button type="submit" id="expirySave" class="btn btn-primary">Save</button>
+            </div>
+        </form>
+</dialog>
+
+<dialog id="bundleDialog" class="max-w-md" aria-labelledby="bundleHeading">
+        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
+            <h2 id="bundleHeading" class="min-w-0 flex-1 truncate text-base font-semibold">Share as one link</h2>
+            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <form id="bundleForm">
+            <div class="space-y-3 px-5 py-4 text-sm">
+                <p id="bundleSummary" class="text-muted-foreground"></p>
+                <p id="bundleNotes" class="hidden rounded-md border border-border bg-secondary/50 px-3 py-2"></p>
+                <div>
+                    <label for="bundleTitle" class="mb-1.5 block font-medium">Title <span class="font-normal text-muted-foreground">(optional)</span></label>
+                    <input id="bundleTitle" type="text" maxlength="100" autocomplete="off" class="field w-full">
                 </div>
             </div>
-        </div>
-
-        <!-- Change Expiry Modal -->
-        <div id="expiryModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <form id="expiryForm" class="bg-card rounded-lg max-w-sm w-full overflow-hidden border border-border shadow-lg">
-                <div class="bg-secondary/50 px-6 py-4 border-b border-border">
-                    <h3 id="expiryTitle" class="text-lg font-semibold text-foreground">Change expiry</h3>
-                    <p id="expiryFileName" class="text-sm text-muted-foreground mt-1 truncate"></p>
-                </div>
-                <div class="px-6 py-4 space-y-4 text-sm">
-                    <div id="expiryTtlControls" class="flex flex-wrap items-center gap-2 transition-opacity">
-                        <label for="expiryValue" class="text-muted-foreground">Expires in</label>
-                        <input id="expiryValue" type="number" min="1" class="w-20 px-3 py-1.5 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring" />
-                        <select id="expiryUnit" aria-label="Time unit" class="px-3 py-1.5 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring">
-                            <option value="minutes">Minutes</option>
-                            <option value="hours">Hours</option>
-                            <option value="days">Days</option>
-                        </select>
-                    </div>
-                    <div id="expiryPermanentRow" class="flex items-center gap-2">
-                        <input id="expiryPermanent" type="checkbox" class="h-4 w-4 accent-blue-600">
-                        <label for="expiryPermanent">Keep forever</label>
-                    </div>
-                    <div id="expiryError" class="hidden bg-destructive/10 border-destructive/50 text-destructive rounded-lg border p-3 text-sm whitespace-pre-line"></div>
-                </div>
-                <div class="bg-secondary/50 px-6 py-4 border-t border-border flex items-center justify-end gap-2">
-                    <button type="button" id="expiryCancelBtn" class="bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium transition-colors">Cancel</button>
-                    <button type="submit" id="expirySaveBtn" class="bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed">Save</button>
-                </div>
-            </form>
-        </div>
-
-        <!-- QR Code Modal -->
-        <div id="qrModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div role="dialog" aria-modal="true" aria-labelledby="qrTitle" class="bg-card rounded-lg max-w-sm w-full overflow-hidden border border-border shadow-lg">
-                <div class="bg-secondary/50 px-6 py-4 border-b border-border">
-                    <h3 id="qrTitle" class="text-lg font-semibold text-foreground">QR code</h3>
-                    <p id="qrUrl" class="text-xs text-muted-foreground mt-1 font-mono break-all"></p>
-                </div>
-                <div class="px-6 py-5 flex flex-col items-center gap-3">
-                    <!-- White backing keeps the code scannable in dark mode -->
-                    <canvas id="qrCanvas" class="bg-white rounded-md max-w-full h-auto" style="image-rendering: pixelated"></canvas>
-                    <p id="qrNote" class="hidden text-xs text-muted-foreground text-center"></p>
-                    <p id="qrError" class="hidden text-sm text-destructive text-center"></p>
-                </div>
-                <div class="bg-secondary/50 px-6 py-4 border-t border-border flex items-center justify-between gap-2">
-                    <button type="button" id="qrDownloadBtn" class="bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-md text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed">Download PNG</button>
-                    <button type="button" id="qrCloseBtn" class="bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-md text-sm font-medium transition-colors">Close</button>
-                </div>
+            <div class="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
+                <button type="button" data-close class="btn">Cancel</button>
+                <button type="submit" id="bundleCreate" class="btn btn-primary">Create link</button>
             </div>
+        </form>
+</dialog>
+
+<dialog id="qrDialog" class="max-w-sm" aria-labelledby="qrTitle">
+        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
+            <h2 id="qrTitle" class="min-w-0 flex-1 truncate text-base font-semibold">QR code</h2>
+            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
+        <div class="flex min-h-0 flex-col items-center gap-3 overflow-auto px-5 py-4">
+            <!-- White backing keeps the code scannable in dark mode -->
+            <canvas id="qrCanvas" class="h-auto max-w-full rounded-md bg-white" style="image-rendering: pixelated"></canvas>
+            <p id="qrUrl" class="break-all text-center text-xs text-muted-foreground"></p>
+            <p id="qrNote" class="hint hidden text-center"></p>
+            <p id="qrError" class="hidden text-center text-sm text-red-700 dark:text-red-300"></p>
+        </div>
+        <div class="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
+            <button type="button" id="qrDownload" class="btn btn-primary">Download PNG</button>
+        </div>
+</dialog>
 
-    </div>
+<dialog id="copyDialog" class="max-w-md" aria-labelledby="copyTitle">
+        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
+            <h2 id="copyTitle" class="min-w-0 flex-1 truncate text-base font-semibold">Copy by hand</h2>
+            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="space-y-3 px-5 py-4 text-sm">
+            <p class="text-muted-foreground">The browser didn't allow copying. Select the text and copy it yourself.</p>
+            <textarea id="copyText" readonly rows="3" aria-label="Text to copy" class="field w-full break-all py-2 font-mono"></textarea>
+        </div>
+</dialog>
 
-    <script src="/static/filecrypt.js" defer></script>
-    <script src="/static/app.js" defer></script>
+<dialog id="confirmDialog" class="max-w-sm" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+        <form method="dialog">
+            <div class="px-5 py-4">
+                <h2 id="confirmTitle" class="break-words text-base font-semibold"></h2>
+                <p id="confirmMessage" class="mt-1.5 text-sm text-muted-foreground"></p>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
+                <button value="cancel" class="btn">Cancel</button>
+                <button id="confirmAction" value="confirm" class="btn btn-danger"></button>
+            </div>
+        </form>
+</dialog>
+
+<dialog id="helpDialog" class="max-w-sm" aria-labelledby="helpTitle">
+        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
+            <h2 id="helpTitle" class="min-w-0 flex-1 truncate text-base font-semibold">Keyboard shortcuts</h2>
+            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <dl class="divide-y divide-border overflow-auto px-5 py-2 text-sm"><div class="flex items-center justify-between gap-4 py-2"><dt>Choose files to upload</dt><dd class="shrink-0"><kbd>u</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Write or paste text</dt><dd class="shrink-0"><kbd>t</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Shorten a link</dt><dd class="shrink-0"><kbd>l</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Search the library</dt><dd class="shrink-0"><kbd>/</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Undo the last delete</dt><dd class="shrink-0"><kbd>z</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Show this help</dt><dd class="shrink-0"><kbd>?</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Close a dialog or menu</dt><dd class="shrink-0"><kbd>Esc</kbd></dd></div></dl>
+</dialog>
 </body>
 </html>

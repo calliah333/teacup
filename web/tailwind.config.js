@@ -1,7 +1,11 @@
 // Colors are CSS variables (see app.css) so dark mode only swaps values
 const tokenColor = name => `hsl(var(--${name}) / <alpha-value>)`;
 module.exports = {
-    content: [`${__dirname}/../src/index.html`, `${__dirname}/../src/static/*.js`, `!${__dirname}/../src/static/qrcode.min.js`],
+    // The public pages' scripts bring their own styles (pages.go)
+    content: [
+        `${__dirname}/../src/index.html`,
+        `${__dirname}/../src/static/!(qrcode.min|theme|filecrypt|page|landing|viewer|markdown).js`,
+    ],
     darkMode: 'class',
     theme: {
         extend: {

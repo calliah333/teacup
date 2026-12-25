@@ -57,6 +57,7 @@ func receive(t *testing.T, ch chan delivery) delivery {
 }
 
 func TestWebhookEvents(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	var got chan delivery
 	cfg.WebhookURL, got = hookReceiver(t, 200)
@@ -106,6 +107,7 @@ func TestWebhookEvents(t *testing.T) {
 }
 
 func TestSignWebhook(t *testing.T) {
+	t.Parallel()
 	// The HMAC-SHA256 example from RFC 4231, test case 2.
 	if got := signWebhook("Jefe", []byte("what do ya want for nothing?")); got != "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843" {
 		t.Errorf("signature %s", got)
@@ -143,6 +145,7 @@ func TestWebhookRetries(t *testing.T) {
 // A receiver that hangs must not hold up downloads, grow the queue without
 // bound or keep the server from stopping.
 func TestWebhookHangingReceiver(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 	defer srv.Close()

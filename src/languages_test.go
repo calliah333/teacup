@@ -10,6 +10,7 @@ import (
 )
 
 func TestParseLanguage(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"": "", "auto": "", "Go": "go", "py": "python", " YAML ": "yaml", "C#": "csharp",
 		"plaintext": "plaintext", "Plain text": "plaintext", "txt": "plaintext", "r": "r",
@@ -41,6 +42,7 @@ func TestParseLanguage(t *testing.T) {
 }
 
 func TestPasteLanguage(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	do := func(method, path, body string, auth bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))

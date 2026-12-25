@@ -24,6 +24,11 @@ type record interface {
 
 const storeFlushDelay = 2 * time.Second
 
+// syncFile flushes a saved store file to stable storage before it is renamed
+// into place. Tests swap it for a no-op: on macOS it is a full fsync that
+// costs milliseconds per save.
+var syncFile = (*os.File).Sync
+
 // store keeps records in memory for lookups and persists them as a JSON
 // array on every change. Each record with an expiry has a timer that
 // removes it and then calls onExpire. onRemove runs after any removal:
@@ -301,7 +306,7 @@ func (s *store[T]) saveLocked() error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := syncFile(tmp); err != nil {
 		tmp.Close()
 		return err
 	}

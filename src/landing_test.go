@@ -33,6 +33,7 @@ func uploadLandingFile(t *testing.T, s *Server, fields map[string]string, f test
 }
 
 func TestLandingPage(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	limited := map[string]string{"max_views": "3"}
 	for _, tc := range []struct {
@@ -105,6 +106,7 @@ func TestLandingPage(t *testing.T) {
 }
 
 func TestPageURL(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	up := uploadLandingFile(t, s, nil, testFile{name: "a.png", content: "a"})
 	hash := fmt.Sprint(up["hash"])
@@ -126,6 +128,7 @@ func TestPageURL(t *testing.T) {
 }
 
 func TestEncryptedUpload(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	const ciphertext = "TCF1 pretend ciphertext"
 	encrypted := map[string]string{"encrypted": "true"}
@@ -182,6 +185,7 @@ func TestEncryptedUpload(t *testing.T) {
 }
 
 func TestFileStatus(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	status := func(hash string) (int, map[string]any) {
 		rec := get(s, "/f/"+hash+"/status")
@@ -212,6 +216,7 @@ func TestFileStatus(t *testing.T) {
 }
 
 func TestExpiresIn(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	for left, want := range map[time.Duration]string{
 		-time.Second:                 "expired",
@@ -235,6 +240,7 @@ func TestExpiresIn(t *testing.T) {
 // Every public page has the shared header, runs only scripts its CSP
 // allows, and leaves none of its assets missing.
 func TestPublicPageShell(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	png := uploadLandingFile(t, s, nil, testFile{name: "a.png", content: "a"})
 	burn := uploadLandingFile(t, s, map[string]string{"burn": "true"}, testFile{name: "a.png", content: "a"})
@@ -283,6 +289,7 @@ func TestPublicPageShell(t *testing.T) {
 }
 
 func TestPasteStatus(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	_, resp := createPaste(t, s, url.Values{"content": {"x"}, "max_views": {"2"}, "ttl_seconds": {"7200"}})
 	path := fmt.Sprint("/p/", resp["hash"])
@@ -305,6 +312,7 @@ func TestPasteStatus(t *testing.T) {
 
 // ?dl=1 survives the confirmation page of a view-limited file.
 func TestConfirmationKeepsDownload(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	up := uploadLandingFile(t, s, map[string]string{"burn": "true"}, testFile{name: "a.png", content: "a"})
 	path := fmt.Sprint("/", up["hash"], ".png")

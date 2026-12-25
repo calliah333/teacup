@@ -6,7 +6,6 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -64,7 +63,7 @@ var landingTmpl = newPageTmpl("landing", `<!DOCTYPE html>
 <meta name="twitter:title" content="{{$.Name}}">
 <meta name="twitter:image" content="{{.}}">{{end}}
 {{if .Encrypted}}<script src="/static/filecrypt.js" nonce="{{.Nonce}}" defer></script>{{end}}
-<script src="/static/landing.js" nonce="{{.Nonce}}" defer></script>
+<script src="/static/landing.js" nonce="{{.Nonce}}" type="module"></script>
 <style>
 main { max-width: 42rem; margin-top: 5vh; }
 .meta { font-size: .875rem; margin-bottom: 1.25rem; }
@@ -125,11 +124,6 @@ This file is deleted from the server as soon as it is opened. There is no previe
 // never uses or counts a view; fetching the file for a preview or download
 // does, as opening it directly would.
 func (s *Server) landingHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	rec, ok := s.files.get(r.PathValue("hash"))
 	if !ok {
 		renderNotFound(w)
@@ -141,13 +135,12 @@ func (s *Server) landingHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mediaType, _, _ := mime.ParseMediaType(rec.contentType())
-	raw := url.URL{Path: "/" + rec.Hash + rec.ext()}
 	view := landingView{
 		Name:      rec.Filename,
 		Kind:      fileKind(rec, mediaType),
 		Type:      mediaType,
 		Size:      formatBytes(rec.Size),
-		RawURL:    raw.EscapedPath(),
+		RawURL:    rec.rawPath(),
 		Inline:    inlineContentTypes[mediaType],
 		Encrypted: rec.Encrypted,
 		Status:    newFileStatus(rec),
@@ -165,12 +158,8 @@ func (s *Server) landingHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", nonceCSP(view.Nonce, imgSrc, mediaSrc))
-	h.Set("Cache-Control", "no-store")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("X-Content-Type-Options", "nosniff")
+	setPageHeaders(w, nonceCSP(view.Nonce, imgSrc, mediaSrc))
+	w.Header().Set("Cache-Control", "no-store")
 	if err := landingTmpl.Execute(w, view); err != nil {
 		log.Printf("Error rendering landing page of %s: %v", rec.Hash, err)
 	}
@@ -212,15 +201,10 @@ func fileKind(rec FileRecord, mediaType string) string {
 // expiry and views left current. It tells no more than the pages do and
 // uses no view.
 func (s *Server) fileStatusHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	w.Header().Set("Cache-Control", "no-store")
 	rec, ok := s.files.get(r.PathValue("hash"))
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "error": "File not found"})
+		writeError(w, http.StatusNotFound, "File not found")
 		return
 	}
 	var status struct {

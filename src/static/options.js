@@ -1,5 +1,5 @@
 // The expiry and view-limit pickers: a row of radio chips with a custom entry.
-import { config, escapeHtml, formatDuration } from './util.js';
+import { config, escapeHtml, formatDuration, plural, showMessage } from './util.js';
 
 const PRESETS = [600, 3600, 86400, 604800];
 const UNITS = { minutes: 60, hours: 3600, days: 86400 };
@@ -13,7 +13,7 @@ function longLabel(seconds) {
         : seconds % 86400 === 0 ? [seconds / 86400, 'day']
         : seconds % 3600 === 0 ? [seconds / 3600, 'hour']
         : [Math.round(seconds / 60), 'minute'];
-    return `${n} ${unit}${n === 1 ? '' : 's'}`;
+    return plural(n, unit);
 }
 
 // root becomes a labelled radio group. A value is { choice, n, unit }.
@@ -47,8 +47,7 @@ function chipPicker(root, { label, fields, onChange }) {
             sync();
         },
         fail(message) {
-            error.textContent = message;
-            error.classList.toggle('hidden', !message);
+            showMessage(error, message);
             number.setAttribute('aria-invalid', String(Boolean(message)));
             if (message) number.focus();
         },
@@ -71,9 +70,9 @@ function chipPicker(root, { label, fields, onChange }) {
     return picker;
 }
 
-export function expiryPicker(root, { label = 'Expires', onChange } = {}) {
+export function expiryPicker(root, { onChange } = {}) {
     const picker = chipPicker(root, {
-        label,
+        label: 'Expires',
         onChange,
         fields: `
             <input type="number" min="1" step="1" value="12" inputmode="numeric" aria-label="Custom expiry" class="field w-20">

@@ -3,8 +3,6 @@ package main
 import (
 	"archive/zip"
 	"cmp"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -108,7 +106,7 @@ func totalSize(files []FileRecord) (n int64) {
 func (s *Server) bundlesHandler(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		s.requireAuth(s.listBundles)(w, r)
+		s.requireAccess(accessFull, s.listBundles)(w, r)
 	case http.MethodPost:
 		s.requireAccess(accessUpload, s.createBundle)(w, r)
 	default:
@@ -146,21 +144,16 @@ func (s *Server) listBundles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createBundle(w http.ResponseWriter, r *http.Request) {
-	fail := func(status int, message string) {
-		writeJSON(w, status, map[string]any{"success": false, "error": message})
-	}
 	var req struct {
 		Hashes []string `json:"hashes"`
 		Title  string   `json:"title"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		fail(http.StatusBadRequest, "Invalid request")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	title := strings.TrimSpace(req.Title)
 	if utf8.RuneCountInString(title) > maxBundleTitle {
-		fail(http.StatusBadRequest, fmt.Sprintf("Title must be at most %d characters", maxBundleTitle))
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Title must be at most %d characters", maxBundleTitle))
 		return
 	}
 	var hashes []string
@@ -172,7 +165,7 @@ func (s *Server) createBundle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(hashes) == 0 || len(hashes) > maxBundleFiles {
-		fail(http.StatusBadRequest, fmt.Sprintf("A bundle holds between 1 and %d files", maxBundleFiles))
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("A bundle holds between 1 and %d files", maxBundleFiles))
 		return
 	}
 
@@ -183,30 +176,24 @@ func (s *Server) createBundle(w http.ResponseWriter, r *http.Request) {
 	for _, h := range hashes {
 		rec, ok := s.files.get(h)
 		if !ok || !anyFile && rec.KeyID != keyID {
-			fail(http.StatusNotFound, "File not found: "+h)
+			writeError(w, http.StatusNotFound, "File not found: "+h)
 			return
 		}
 		if rec.Paste && rec.Encrypted {
-			fail(http.StatusBadRequest, "Encrypted pastes can't be bundled: their key is only in their own link")
+			writeError(w, http.StatusBadRequest, "Encrypted pastes can't be bundled: their key is only in their own link")
 			return
 		}
 	}
 
-	rec := BundleRecord{Title: title, Hashes: hashes, CreatedTime: time.Now()}
-	for {
-		// A bundle opens many files at once, so a short HASH_LENGTH
-		// doesn't apply to it.
-		rec.ID = randomID(max(s.cfg.HashLength, defaultHashLength))
-		err := s.bundles.add(rec)
-		if errors.Is(err, errKeyTaken) {
-			continue
-		}
-		if err != nil {
-			log.Printf("Error saving bundle: %v", err)
-			fail(http.StatusInternalServerError, "Failed to save bundle")
-			return
-		}
-		break
+	// A bundle opens many files at once, so a short HASH_LENGTH doesn't apply
+	// to it.
+	rec, err := s.bundles.addNew(max(s.cfg.HashLength, defaultHashLength), func(id string) BundleRecord {
+		return BundleRecord{ID: id, Title: title, Hashes: hashes, CreatedTime: time.Now()}
+	})
+	if err != nil {
+		log.Printf("Error saving bundle: %v", err)
+		writeError(w, http.StatusInternalServerError, "Failed to save bundle")
+		return
 	}
 	// Files that went between the check and the add were not in any bundle
 	// yet when removeFromBundles looked.
@@ -218,7 +205,7 @@ func (s *Server) createBundle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if count == 0 {
-		fail(http.StatusNotFound, "The files no longer exist")
+		writeError(w, http.StatusNotFound, "The files no longer exist")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "bundle": map[string]any{
@@ -231,34 +218,17 @@ func (s *Server) createBundle(w http.ResponseWriter, r *http.Request) {
 
 // bundleHandler serves DELETE /api/bundles/{id}, which leaves the files.
 func (s *Server) bundleHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		w.Header().Set("Allow", "DELETE")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	rec, ok := takeRecord(w, r, s.bundles, "id", "Failed to delete bundle", "Bundle not found")
+	if !ok {
 		return
 	}
-	id := r.PathValue("id")
-	_, found, err := s.bundles.take(id)
-	if err != nil {
-		log.Printf("Error deleting bundle %s: %v", id, err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "error": "Failed to delete bundle"})
-		return
-	}
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "error": "Bundle not found"})
-		return
-	}
-	log.Printf("Deleted bundle: %s", id)
+	log.Printf("Deleted bundle: %s", rec.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
 // openBundle finds the bundle of a public GET or HEAD request, answering
 // the request itself when there is none to show.
 func (s *Server) openBundle(w http.ResponseWriter, r *http.Request) (BundleRecord, []FileRecord, bool) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return BundleRecord{}, nil, false
-	}
 	if b, ok := s.bundles.get(r.PathValue("id")); ok {
 		if files := s.bundleFiles(b); len(files) > 0 {
 			return b, files, true
@@ -274,9 +244,8 @@ func zippable(f FileRecord) bool { return f.MaxViews == 0 && !f.Encrypted }
 
 // hasThumb reports whether the gallery shows f itself as its thumbnail.
 func hasThumb(f FileRecord) bool {
-	mediaType, _, _ := mime.ParseMediaType(mime.TypeByExtension(f.ext()))
-	return f.MaxViews == 0 && !f.Encrypted && !f.Paste && f.Size <= maxThumbSize &&
-		strings.HasPrefix(mediaType, "image/") && inlineContentTypes[mediaType]
+	mediaType, _, _ := mime.ParseMediaType(f.contentType())
+	return f.MaxViews == 0 && !f.Encrypted && !f.Paste && f.Size <= maxThumbSize && previewKind(f, mediaType) == "image"
 }
 
 // bundleThumbHandler serves a member image for the gallery without counting
@@ -426,7 +395,8 @@ func zipEntryName(name string) string {
 			stem, ext = name, ""
 		}
 		// Cutting may split a character; ToValidUTF8 drops the remains.
-		name = strings.ToValidUTF8(stem[:maxZipName-len(ext)], "") + ext
+		stem = strings.ToValidUTF8(stem[:maxZipName-len(ext)], "")
+		name = strings.TrimRight(stem, ". ") + ext
 	}
 	return name
 }
@@ -474,7 +444,7 @@ var bundleTmpl = newPageTmpl("bundle", `<!DOCTYPE html>
 <style>`+bundleStyle+`</style></head>
 <body>{{template "pageHeader"}}<main class="bundle">
 <div class="top"><div><h1>{{.Title}}</h1><p>{{.Summary}}</p></div>
-{{with .ZipURL}}<a class="button" href="{{.}}" rel="nofollow">Download all{{with $.ZipSize}} ({{.}}){{end}}</a>{{end}}</div>
+{{with .ZipURL}}<a class="button" href="{{.}}" rel="nofollow">Download all{{with $.ZipCount}} ({{.}}){{end}}</a>{{end}}</div>
 {{with .Note}}<p class="note">{{.}}</p>{{end}}
 <ul>{{range .Files}}
 <li><a href="{{.URL}}" title="{{.Name}}"><span class="thumb">
@@ -524,16 +494,11 @@ func (s *Server) bundlePageHandler(w http.ResponseWriter, r *http.Request) {
 	if len(zipped) > 0 {
 		data["ZipURL"] = "/b/" + b.ID + "/zip"
 		if len(zipped) < len(files) {
-			data["ZipSize"] = countNoun(len(zipped), "file")
+			data["ZipCount"] = countNoun(len(zipped), "file")
 		}
 	}
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", pageCSP)
-	h.Set("Cache-Control", "no-store")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("X-Frame-Options", "DENY")
+	setPageHeaders(w, pageCSP)
+	w.Header().Set("Cache-Control", "no-store")
 	if err := bundleTmpl.Execute(w, data); err != nil {
 		log.Printf("Error rendering bundle %s: %v", b.ID, err)
 	}
@@ -545,7 +510,7 @@ func newBundleItem(bundleID string, f FileRecord, now time.Time) bundleItem {
 		Name:   f.Filename,
 		Icon:   "file",
 		Size:   formatBytes(f.Size),
-		Expiry: expiryText(f, now),
+		Expiry: expiresIn(f.expiry(), now),
 	}
 	if ext := strings.TrimPrefix(f.ext(), "."); len(ext) <= 6 {
 		it.Kind = strings.ToUpper(ext)
@@ -591,21 +556,4 @@ func countNoun(n int, noun string) string {
 		return "1 " + noun
 	}
 	return fmt.Sprintf("%d %ss", n, noun)
-}
-
-// expiryText says roughly how long f has left, rounding down.
-func expiryText(f FileRecord, now time.Time) string {
-	if f.Permanent {
-		return "Never expires"
-	}
-	left := f.expiry().Sub(now)
-	switch {
-	case left < time.Minute:
-		return "Expires in under a minute"
-	case left < time.Hour:
-		return "Expires in " + countNoun(int(left/time.Minute), "minute")
-	case left < 48*time.Hour:
-		return "Expires in " + countNoun(int(left/time.Hour), "hour")
-	}
-	return "Expires in " + countNoun(int(left/(24*time.Hour)), "day")
 }

@@ -23,6 +23,7 @@ type Config struct {
 	MaxStorage         int64  // bytes across all files; 0 means no cap
 	WebhookURL         string // receives file.viewed events; empty disables them
 	WebhookSecret      string // signs webhook bodies; empty leaves them unsigned
+	TrustProxy         bool   // the login limit goes by X-Forwarded-For
 }
 
 func defaultConfig() Config {
@@ -34,22 +35,6 @@ func defaultConfig() Config {
 		AllowPermanent:     true,
 		HashLength:         defaultHashLength,
 	}
-}
-
-var configEnvKeys = []string{
-	"USERNAME",
-	"PASSWORD",
-	"API_KEY",
-	"PORT",
-	"MAX_FILE_SIZE_MB",
-	"MAX_FILES_PER_REQUEST",
-	"MAX_STORAGE_MB",
-	"DEFAULT_TTL_HOURS",
-	"MAX_TTL_HOURS",
-	"ALLOW_PERMANENT",
-	"HASH_LENGTH",
-	"WEBHOOK_URL",
-	"WEBHOOK_SECRET",
 }
 
 func applyConfigSetting(cfg *Config, key, value string) error {
@@ -83,6 +68,8 @@ func applyConfigSetting(cfg *Config, key, value string) error {
 		cfg.MaxTTL, parseErr = parseHours(value)
 	case "allow_permanent":
 		cfg.AllowPermanent, parseErr = strconv.ParseBool(value)
+	case "trust_proxy":
+		cfg.TrustProxy, parseErr = strconv.ParseBool(value)
 	case "webhook_url":
 		// The URL may hold credentials, so errors never quote it.
 		if err := validateWebhookURL(value); err != nil {
@@ -116,20 +103,15 @@ func loadConfig(configPath string) (Config, error) {
 		scanner := bufio.NewScanner(file)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
-			// Skip empty lines and comments
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
 
-			// Parse key=value format
-			parts := strings.SplitN(line, "=", 2)
-			if len(parts) != 2 {
+			key, value, ok := strings.Cut(line, "=")
+			if !ok {
 				continue
 			}
-
-			key := strings.TrimSpace(parts[0])
-			value := strings.TrimSpace(parts[1])
-			if err := applyConfigSetting(&cfg, key, value); err != nil {
+			if err := applyConfigSetting(&cfg, strings.TrimSpace(key), value); err != nil {
 				return Config{}, err
 			}
 		}
@@ -140,9 +122,9 @@ func loadConfig(configPath string) (Config, error) {
 	}
 
 	// Environment variables override values from the config file (and allow
-	// running without a .env file at all).
-	for _, key := range configEnvKeys {
-		if value, ok := os.LookupEnv(key); ok {
+	// running without a .env file at all). Their names are upper case.
+	for _, setting := range os.Environ() {
+		if key, value, _ := strings.Cut(setting, "="); key == strings.ToUpper(key) {
 			if err := applyConfigSetting(&cfg, key, value); err != nil {
 				return Config{}, err
 			}
@@ -161,7 +143,6 @@ func loadConfig(configPath string) (Config, error) {
 		return Config{}, fmt.Errorf("DEFAULT_TTL_HOURS exceeds MAX_TTL_HOURS")
 	}
 
-	// Normalize port format (ensure it starts with ":")
 	if !strings.HasPrefix(cfg.Port, ":") {
 		cfg.Port = ":" + cfg.Port
 	}

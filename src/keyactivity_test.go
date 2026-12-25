@@ -37,12 +37,9 @@ func TestKeyActivity(t *testing.T) {
 
 	send := func(path string, files ...testFile) {
 		t.Helper()
-		body, ct := multipartBody(t, nil, files...)
-		req := httptest.NewRequest(http.MethodPost, path, body)
-		req.Header.Set("Content-Type", ct)
+		req := uploadRequest(t, path, nil, files...)
 		req.Header.Set("X-Api-Key", token)
-		rec := httptest.NewRecorder()
-		s.routes().ServeHTTP(rec, req)
+		rec := serve(s, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status %d, %s", path, rec.Code, rec.Body)
 		}
@@ -84,7 +81,7 @@ func TestKeyActivity(t *testing.T) {
 		t.Errorf("%d uploads, %d bytes, want 4 and 10", n, size)
 	}
 
-	// Attribution and totals survive a restart, and totals the files.
+	// Attribution and totals survive a restart, and totals outlive the files.
 	s.Close()
 	if s, err = NewServer(dir, testConfig()); err != nil {
 		t.Fatal(err)
@@ -101,7 +98,9 @@ func TestKeyActivity(t *testing.T) {
 
 	// Revoking the key leaves its files and their attribution.
 	uploadOne(t, s, "a.txt", "1", nil)
-	asOwner(s, http.MethodDelete, "/api/keys/"+key.ID, "")
+	if rec := asOwner(s, http.MethodDelete, "/api/keys/"+key.ID, ""); rec.Code != http.StatusOK {
+		t.Errorf("revoke: status %d", rec.Code)
+	}
 	attributed := 0
 	for _, f := range s.files.list() {
 		if f.KeyID == key.ID {
@@ -124,12 +123,13 @@ func TestKeyRevokedDuringUpload(t *testing.T) {
 	req.Header.Set("X-Api-Key", token)
 	done := make(chan int)
 	go func() {
-		rec := httptest.NewRecorder()
-		s.routes().ServeHTTP(rec, req)
+		rec := serve(s, req)
 		done <- rec.Code
 	}()
 	io.Copy(pw, strings.NewReader("hello")) // returns once the handler reads
-	asOwner(s, http.MethodDelete, "/api/keys/"+key.ID, "")
+	if rec := asOwner(s, http.MethodDelete, "/api/keys/"+key.ID, ""); rec.Code != http.StatusOK {
+		t.Errorf("revoke: status %d", rec.Code)
+	}
 	pw.Close()
 	if code := <-done; code != http.StatusOK {
 		t.Fatalf("status %d", code)

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -52,15 +52,11 @@ func TestPasteLanguage(t *testing.T) {
 		if auth {
 			r.SetBasicAuth(s.cfg.Username, s.cfg.Password)
 		}
-		w := httptest.NewRecorder()
-		s.routes().ServeHTTP(w, r)
-		return w
+		return serve(s, r)
 	}
 	create := func(form url.Values) (int, string) {
-		w := do(http.MethodPost, "/paste", form.Encode(), true)
-		var res struct{ Hash string }
-		json.Unmarshal(w.Body.Bytes(), &res)
-		return w.Code, res.Hash
+		code, resp := createPaste(t, s, form)
+		return code, fmt.Sprint(resp["hash"])
 	}
 	stored := func(hash string) string {
 		rec, _ := s.files.get(hash)

@@ -1,6 +1,7 @@
 // The /f/ page: copy link, text preview, and decrypting files in the browser.
+import { $, decodeText, formatBytes, saveBlob } from './util.js';
+
 (() => {
-    const $ = (id) => document.getElementById(id);
     const file = $('file');
     const raw = file.dataset.raw;
     const limited = 'limited' in file.dataset;
@@ -27,13 +28,8 @@
     };
 
     const showText = (pre, buffer) => {
-        let text;
-        try {
-            text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-        } catch (err) {
-            return; // not text after all
-        }
-        if (text.includes('\0')) return;
+        const text = decodeText(buffer);
+        if (text === null) return; // not text after all
         pre.textContent = text;
         preview.hidden = false;
     };
@@ -76,7 +72,7 @@
     }
     form.hidden = false;
     document.addEventListener('teacup:gone', () => {
-        if (ciphertext) return;
+        if (ciphertext || !form.isConnected) return; // downloaded, or decrypted already
         form.hidden = true;
         if ($('limit')) $('limit').hidden = true;
         showError('This file has expired or was deleted.');
@@ -117,18 +113,14 @@
         $('kind').textContent = 'Decrypted';
         $('kind').title = type;
         $('size').textContent = formatBytes(blob.size);
-        if ($('limit') && atRisk) {
+        if (atRisk) {
             $('limit').textContent = $('views') ? 'The view has been used. Download the file if you want to keep it.'
                 : 'The file has been deleted from the server. Download it now if you want to keep it.';
         }
 
         const save = $('save');
-        const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
         save.addEventListener('click', () => {
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = name;
-            a.click();
+            saveBlob(new Blob([blob], { type: 'application/octet-stream' }), name);
             atRisk = false;
         });
         $('result').hidden = false;
@@ -150,8 +142,6 @@
             blob.arrayBuffer().then((buffer) => showText(pre, buffer));
         }
     };
-    // Matches formatBytes in viewer.go.
-    const formatBytes = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 
     form.addEventListener('submit', async (e) => {
         e.preventDefault();

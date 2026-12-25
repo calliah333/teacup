@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,9 +35,6 @@ type FileRecord struct {
 	// Views reaches it.
 	Views    int `json:"views,omitempty"`
 	MaxViews int `json:"max_views,omitempty"`
-	// LegacyBurn is the burn-after-reading flag of records written before
-	// view limits; prepareFile migrates it to MaxViews = 1.
-	LegacyBurn bool `json:"burn,omitempty"`
 	// Paste files are text shown on the /p/ viewer page.
 	Paste bool `json:"paste,omitempty"`
 	// Encrypted files hold ciphertext that only the browser can read, with
@@ -73,8 +70,32 @@ func (f FileRecord) pagePath() string {
 	return "/f/" + f.Hash
 }
 
+// rawPath is where the file itself is served, escaped because the extension
+// is whatever the uploader's file had.
+func (f FileRecord) rawPath() string {
+	return (&url.URL{Path: "/" + f.Hash + f.ext()}).EscapedPath()
+}
+
 // viewsLeft is how many more times a view-limited file can be opened.
 func (f FileRecord) viewsLeft() int { return f.MaxViews - f.Views }
+
+// uploadsIn returns the names of the files in dir, without the stores'
+// own files and hidden ones.
+func uploadsIn(dir string) (map[string]bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]bool)
+	for _, e := range entries {
+		name := e.Name()
+		stem, _, _ := strings.Cut(name, ".")
+		if e.Type().IsRegular() && !slices.Contains([]string{"", "files", "urls", "apikeys", "bundles"}, stem) {
+			names[name] = true
+		}
+	}
+	return names, nil
+}
 
 // prepareFile drops records whose file is gone, fills in sizes and
 // defaults missing from older records, and counts the kept files against
@@ -91,13 +112,6 @@ func (s *Server) prepareFile(f *FileRecord) (keep, changed bool) {
 	}
 	if !f.Permanent && f.TTLSeconds <= 0 {
 		f.TTLSeconds = int64(s.cfg.DefaultTTL / time.Second)
-		changed = true
-	}
-	if f.LegacyBurn {
-		f.LegacyBurn = false
-		if f.MaxViews == 0 {
-			f.MaxViews = 1
-		}
 		changed = true
 	}
 	s.storageMu.Lock()
@@ -238,9 +252,8 @@ func (s *Server) capTTL(secs int64) time.Duration {
 // the file is too large, 507 when storage is full and 500 when storing
 // fails.
 func (s *Server) storeFile(r *http.Request, filename string, size int64, src io.Reader, opts fileOptions) (uploadedFile, *uploadFailure) {
-	maxFileSize := s.cfg.MaxFileSize
-	if size > maxFileSize {
-		return uploadedFile{}, &uploadFailure{http.StatusRequestEntityTooLarge, fmt.Sprintf("File size (%d MB) exceeds maximum allowed size of %d MB", size>>20, maxFileSize>>20)}
+	if size > s.cfg.MaxFileSize {
+		return uploadedFile{}, &uploadFailure{http.StatusRequestEntityTooLarge, fmt.Sprintf("File size (%d MB) exceeds maximum allowed size of %d MB", size>>20, s.cfg.MaxFileSize>>20)}
 	}
 	if !s.reserveStorage(size) {
 		return uploadedFile{}, &uploadFailure{http.StatusInsufficientStorage, "Storage is full"}
@@ -251,6 +264,9 @@ func (s *Server) storeFile(r *http.Request, filename string, size int64, src io.
 	}
 
 	ext := filepath.Ext(filename)
+	if len(ext) > maxExtension {
+		ext = ""
+	}
 	var hash, filePath string
 	var dst *os.File
 	for {
@@ -306,21 +322,18 @@ func (s *Server) storeFile(r *http.Request, filename string, size int64, src io.
 		return fail(http.StatusInternalServerError, "Failed to store file")
 	}
 	s.countKeyUpload(rec.KeyID, size)
-	log.Printf("Uploaded file. Written to:  %v", filePath)
+	log.Printf("Uploaded file: %s (%s)", filename, hash)
 	return uploadedFile{
 		Hash:        hash,
 		Filename:    filename,
 		Extension:   ext,
-		URL:         absoluteURL(r, "/"+hash+ext),
+		URL:         absoluteURL(r, rec.rawPath()),
 		PageURL:     absoluteURL(r, rec.pagePath()),
 		DeletionURL: absoluteURL(r, "/d/"+hash+"?token="+token),
 	}, nil
 }
 
-func storeMultipart(s *Server, r *http.Request, fh *multipart.FileHeader, opts fileOptions) (uploadedFile, *uploadFailure) {
-	if fh.Size > s.cfg.MaxFileSize {
-		return s.storeFile(r, fh.Filename, fh.Size, nil, opts)
-	}
+func (s *Server) storeMultipart(r *http.Request, fh *multipart.FileHeader, opts fileOptions) (uploadedFile, *uploadFailure) {
 	f, err := fh.Open()
 	if err != nil {
 		log.Printf("Error opening file: %v", err)
@@ -335,12 +348,8 @@ func storeMultipart(s *Server, r *http.Request, fh *multipart.FileHeader, opts f
 }
 
 func (s *Server) uploadHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	fail := func(f *uploadFailure) {
-		writeJSON(w, f.status, map[string]any{"success": false, "error": f.message})
+		writeError(w, f.status, f.message)
 	}
 
 	if f := s.parseUploadForm(w, r, s.cfg.MaxFilesPerRequest); f != nil {
@@ -383,7 +392,7 @@ func (s *Server) uploadHandler(w http.ResponseWriter, r *http.Request) {
 	// the server-side one (500, or 507 when storage is full).
 	failStatus := http.StatusBadRequest
 	for _, fileHeader := range files {
-		uploaded, f := storeMultipart(s, r, fileHeader, opts)
+		uploaded, f := s.storeMultipart(r, fileHeader, opts)
 		if f != nil {
 			if f.status >= http.StatusInternalServerError {
 				failStatus = max(failStatus, f.status)
@@ -429,6 +438,9 @@ func (s *Server) chibisafeUploadHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	got, keyID := s.identify(r)
 	switch {
+	case got == accessNone && s.basicAuthLimited(w, r):
+		fail(http.StatusTooManyRequests, tooManyLogins)
+		return
 	case got == accessNone:
 		fail(http.StatusUnauthorized, "Invalid authorization")
 		return
@@ -462,7 +474,7 @@ func (s *Server) chibisafeUploadHandler(w http.ResponseWriter, r *http.Request) 
 		fail(f.status, f.message)
 		return
 	}
-	uploaded, f := storeMultipart(s, r, files[0], opts)
+	uploaded, f := s.storeMultipart(r, files[0], opts)
 	if f != nil {
 		fail(f.status, f.message)
 		return
@@ -501,21 +513,9 @@ func (s *Server) downloadHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	f, info, ok := s.openFile(rec)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	defer f.Close()
-	if s.countsAsView(r) {
-		s.countView(rec.Hash)
-	}
-	serveContent(w, r, rec, f, info)
+	s.serveUnlimited(w, r, rec, func() { http.NotFound(w, r) }, func(f *os.File, info os.FileInfo) {
+		serveContent(w, r, rec, f, info)
+	})
 }
 
 // openFile opens rec's file, dropping the record when the file is gone.
@@ -614,6 +614,26 @@ func (s *Server) serveLimited(w http.ResponseWriter, r *http.Request, rec FileRe
 	}
 	s.webhook.fileViewed(claimed, last)
 	serve(f, info, claimed.viewsLeft())
+}
+
+// serveUnlimited handles a file without a view limit: GET and HEAD hand the
+// open file to serve, counting a view.
+func (s *Server) serveUnlimited(w http.ResponseWriter, r *http.Request, rec FileRecord, notFound func(), serve func(f *os.File, info os.FileInfo)) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	f, info, ok := s.openFile(rec)
+	if !ok {
+		notFound()
+		return
+	}
+	defer f.Close()
+	if s.countsAsView(r) {
+		s.countView(rec.Hash)
+	}
+	serve(f, info)
 }
 
 // contentType is the type rec is served as.
@@ -721,13 +741,13 @@ func newFileInfo(rec FileRecord, now time.Time) fileInfo {
 		Paste:      rec.Paste,
 		Encrypted:  rec.Encrypted,
 		Language:   rec.Language,
-		URL:        "/" + rec.Hash + rec.ext(),
+		URL:        rec.rawPath(),
 		KeyID:      rec.KeyID,
 		PageURL:    rec.pagePath(),
 	}
 	info.ViewURL = info.URL
 	if rec.Paste {
-		info.ViewURL = "/p/" + rec.Hash
+		info.ViewURL = info.PageURL
 	}
 	if !rec.Permanent {
 		info.RemainingTTL = max(0, int64(rec.expiry().Sub(now).Seconds()))
@@ -736,10 +756,6 @@ func newFileInfo(rec FileRecord, now time.Time) fileInfo {
 }
 
 func (s *Server) listFilesHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	now := time.Now()
 	files := s.files.list()
 	infos := make([]fileInfo, 0, len(files))
@@ -764,19 +780,12 @@ func (s *Server) fileHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteFileHandler(w http.ResponseWriter, r *http.Request) {
-	hash := r.PathValue("hash")
-	rec, found, err := s.files.take(hash)
-	if err != nil {
-		log.Printf("Error deleting file record: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "error": "Failed to delete file"})
-		return
-	}
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "error": "File not found"})
+	rec, ok := takeRecord(w, r, s.files, "hash", "Failed to delete file", "File not found")
+	if !ok {
 		return
 	}
 	s.removeFile(rec)
-	log.Printf("Admin deleted file: %s (%s)", rec.Filename, hash)
+	log.Printf("Admin deleted file: %s (%s)", rec.Filename, rec.Hash)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "File deleted successfully"})
 }
 
@@ -784,38 +793,33 @@ func (s *Server) deleteFileHandler(w http.ResponseWriter, r *http.Request) {
 // forever, {"ttl_seconds": N} expires it N seconds from now. For pastes,
 // {"language": "go"} sets the highlighting, alone or along with the expiry.
 func (s *Server) updateFileHandler(w http.ResponseWriter, r *http.Request) {
-	fail := func(status int, message string) {
-		writeJSON(w, status, map[string]any{"success": false, "error": message})
-	}
 	var req struct {
 		TTLSeconds int64   `json:"ttl_seconds"`
 		Permanent  bool    `json:"permanent"`
 		Language   *string `json:"language"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		fail(http.StatusBadRequest, "Invalid request")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if req.Permanent && !s.cfg.AllowPermanent {
-		fail(http.StatusBadRequest, "Permanent files are not allowed")
+		writeError(w, http.StatusBadRequest, "Permanent files are not allowed")
 		return
 	}
 	setExpiry := req.Permanent || req.TTLSeconds > 0
 	if !setExpiry && req.Language == nil {
-		fail(http.StatusBadRequest, "Set ttl_seconds, permanent or language")
+		writeError(w, http.StatusBadRequest, "Set ttl_seconds, permanent or language")
 		return
 	}
 	var language string
 	if req.Language != nil {
 		var ok bool
 		if language, ok = parseLanguage(*req.Language); !ok {
-			fail(http.StatusBadRequest, "Unknown language")
+			writeError(w, http.StatusBadRequest, "Unknown language")
 			return
 		}
 		rec, found := s.files.get(r.PathValue("hash"))
 		if found && (!rec.Paste || rec.Encrypted) {
-			fail(http.StatusBadRequest, "Only pastes that aren't encrypted have a language")
+			writeError(w, http.StatusBadRequest, "Only pastes that aren't encrypted have a language")
 			return
 		}
 	}
@@ -839,11 +843,11 @@ func (s *Server) updateFileHandler(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		log.Printf("Error updating file record: %v", err)
-		fail(http.StatusInternalServerError, "Failed to update file")
+		writeError(w, http.StatusInternalServerError, "Failed to update file")
 		return
 	}
 	if !found {
-		fail(http.StatusNotFound, "File not found")
+		writeError(w, http.StatusNotFound, "File not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "file": newFileInfo(rec, now)})

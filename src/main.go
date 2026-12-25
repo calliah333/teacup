@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"html/template"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,6 +39,10 @@ const (
 	// Allowance for multipart boundaries, part headers and form fields.
 	multipartOverhead = 1 << 20
 
+	// Longer extensions are left off stored files, whose names must fit the
+	// file system's limit.
+	maxExtension = 64
+
 	// Upper bound for max_views on uploads and pastes.
 	maxViewsLimit = 1000
 
@@ -59,7 +65,9 @@ var idEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadd
 //go:embed index.html
 var indexHTML string
 
-var indexTmpl = template.Must(template.New("index").Parse(indexHTML))
+var indexTmpl = template.Must(template.New("index").Funcs(template.FuncMap{
+	"args": func(a ...string) []string { return a },
+}).Parse(indexHTML))
 
 type Server struct {
 	uploadDir  string
@@ -67,6 +75,7 @@ type Server struct {
 	files      *store[FileRecord]
 	urls       *store[URLRecord]
 	apiKeys    *store[APIKeyRecord]
+	apiKeysMu  sync.Mutex // held while creating a key, so maxAPIKeys holds
 	bundles    *store[BundleRecord]
 	webhook    *webhook // nil without WEBHOOK_URL
 	sessions   map[string]time.Time
@@ -82,9 +91,6 @@ type Server struct {
 }
 
 func NewServer(uploadDir string, cfg Config) (*Server, error) {
-	cfg.Username = strings.TrimSpace(cfg.Username)
-	cfg.Password = strings.TrimSpace(cfg.Password)
-
 	s := &Server{
 		uploadDir:  uploadDir,
 		cfg:        cfg,
@@ -97,8 +103,14 @@ func NewServer(uploadDir string, cfg Config) (*Server, error) {
 	// for this. s.bundles stays nil when startup fails.
 	bundlesReady := make(chan struct{})
 	defer close(bundlesReady)
-	var err error
-	s.files, err = openStore(filepath.Join(uploadDir, "files.json"), s.prepareFile, func(f FileRecord) {
+	unknown, err := uploadsIn(uploadDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read uploads: %w", err)
+	}
+	s.files, err = openStore(filepath.Join(uploadDir, "files.json"), func(f *FileRecord) (keep, changed bool) {
+		delete(unknown, filepath.Base(f.FilePath))
+		return s.prepareFile(f)
+	}, func(f FileRecord) {
 		s.removeFile(f)
 		log.Printf("Deleted expired file: %s (%s)", f.Filename, f.Hash)
 	}, func(f FileRecord) {
@@ -108,26 +120,27 @@ func NewServer(uploadDir string, cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to load files: %w", err)
 	}
+	if len(unknown) > 0 {
+		log.Printf("Found %d file(s) in %s that no record refers to. They don't count against MAX_STORAGE_MB and never expire; delete them if they aren't needed: %q",
+			len(unknown), uploadDir, slices.Sorted(maps.Keys(unknown)))
+	}
 	s.urls, err = openStore(filepath.Join(uploadDir, "urls.json"), nil, func(u URLRecord) {
 		log.Printf("Expired URL: %s (%s)", u.OriginalURL, u.ShortCode)
 	}, nil)
 	if err != nil {
-		s.files.close()
+		s.Close()
 		return nil, fmt.Errorf("failed to load URLs: %w", err)
 	}
 	s.apiKeys, err = openStore(filepath.Join(uploadDir, "apikeys.json"), nil, func(k APIKeyRecord) {
 		log.Printf("Expired API key %q (%s)", k.Name, k.ID)
 	}, nil)
 	if err != nil {
-		s.files.close()
-		s.urls.close()
+		s.Close()
 		return nil, fmt.Errorf("failed to load API keys: %w", err)
 	}
 	s.bundles, err = openStore(filepath.Join(uploadDir, "bundles.json"), s.prepareBundle, nil, nil)
 	if err != nil {
-		s.files.close()
-		s.urls.close()
-		s.apiKeys.close()
+		s.Close()
 		return nil, fmt.Errorf("failed to load bundles: %w", err)
 	}
 	s.webhook = newWebhook(cfg.WebhookURL, cfg.WebhookSecret)
@@ -162,44 +175,27 @@ func (s *Server) indexHandler(w http.ResponseWriter, r *http.Request) {
 		s.downloadHandler(w, r)
 		return
 	}
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", indexCSP)
+	setPageHeaders(w, indexCSP)
 	indexTmpl.Execute(w, map[string]any{"Languages": languages})
 }
 
 func (s *Server) healthzHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		w.Write([]byte("ok\n"))
 	}
 }
 
 func (s *Server) capabilitiesHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	var maxTTLSeconds *int64 // null means no maximum
 	if s.cfg.MaxTTL > 0 {
 		secs := int64(s.cfg.MaxTTL / time.Second)
 		maxTTLSeconds = &secs
 	}
 
-	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "max-age=60")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"apiVersion":         apiVersion,
 		"maxFileSizeBytes":   s.cfg.MaxFileSize,
 		"maxFilesPerRequest": s.cfg.MaxFilesPerRequest,
@@ -224,10 +220,6 @@ func (s *Server) maxStorageBytes() *int64 {
 // statsHandler summarises what is stored: counts, bytes used against
 // MAX_STORAGE_MB, and when the next file or link expires.
 func (s *Server) statsHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	var files, pastes int
 	var bytesUsed int64
 	var next time.Time
@@ -284,40 +276,80 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+// takeRecord removes the record named by the path value param, or answers 404
+// with notFound or 500 with failed.
+func takeRecord[T record](w http.ResponseWriter, r *http.Request, st *store[T], param, failed, notFound string) (T, bool) {
+	rec, found, err := st.take(r.PathValue(param))
+	if err != nil {
+		log.Printf("%s %s: %v", failed, r.PathValue(param), err)
+		writeError(w, http.StatusInternalServerError, failed)
+	} else if !found {
+		writeError(w, http.StatusNotFound, notFound)
+	}
+	return rec, found
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]any{"success": false, "error": message})
+}
+
+// decodeJSON reads the request body into v, answering 400 when it can't.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request")
+		return false
+	}
+	return true
+}
+
+// allow answers 405 to any method not listed in methods, which is also the
+// Allow header.
+func allow(methods string, fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !slices.Contains(strings.Split(methods, ", "), r.Method) {
+			w.Header().Set("Allow", methods)
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		fn(w, r)
+	}
+}
+
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.indexHandler)
-	mux.HandleFunc("/healthz", s.healthzHandler)
-	mux.HandleFunc("/static/{name}", s.staticHandler)
+	mux.HandleFunc("/healthz", allow("GET, HEAD", s.healthzHandler))
+	mux.HandleFunc("/static/{name}", allow("GET, HEAD", s.staticHandler))
 	mux.HandleFunc("/s/{code}", s.redirectHandler)
 	mux.HandleFunc("/p/{hash}", s.pasteViewHandler)
-	mux.HandleFunc("/f/{hash}", s.landingHandler)
-	mux.HandleFunc("/f/{hash}/status", s.fileStatusHandler)
+	mux.HandleFunc("/f/{hash}", allow("GET, HEAD", s.landingHandler))
+	mux.HandleFunc("/f/{hash}/status", allow("GET, HEAD", s.fileStatusHandler))
 	mux.HandleFunc("/d/{hash}", s.deletionHandler)
-	mux.HandleFunc("/b/{id}", s.bundlePageHandler)
-	mux.HandleFunc("/b/{id}/zip", s.bundleZipHandler)
-	mux.HandleFunc("/b/{id}/thumb/{hash}", s.bundleThumbHandler)
-	mux.HandleFunc("/upload", s.requireUploadAuth(s.uploadHandler))
-	mux.HandleFunc("/paste", s.requireUploadAuth(s.pasteHandler))
+	mux.HandleFunc("/b/{id}", allow("GET, HEAD", s.bundlePageHandler))
+	mux.HandleFunc("/b/{id}/zip", allow("GET, HEAD", s.bundleZipHandler))
+	mux.HandleFunc("/b/{id}/thumb/{hash}", allow("GET, HEAD", s.bundleThumbHandler))
+	mux.HandleFunc("/upload", s.requireAccess(accessTemp, allow("POST", s.uploadHandler)))
+	mux.HandleFunc("/paste", s.requireAccess(accessTemp, allow("POST, PUT", s.pasteHandler)))
 	// The rest of the path names the paste, so `curl -T main.go host/paste/`
 	// works; an empty name means the default.
-	mux.HandleFunc("/paste/{filename...}", s.requireUploadAuth(s.pasteHandler))
+	mux.HandleFunc("/paste/{filename...}", s.requireAccess(accessTemp, allow("POST, PUT", s.pasteHandler)))
 	mux.HandleFunc("/api/upload", s.chibisafeUploadHandler)
-	mux.HandleFunc("/api/curl-credentials", s.requireOwner(s.curlCredentialsHandler))
-	mux.HandleFunc("/api/keys", s.requireOwner(s.apiKeysHandler))
-	mux.HandleFunc("/api/keys/{id}", s.requireOwner(s.apiKeyHandler))
+	mux.HandleFunc("/api/curl-credentials", s.requireAccess(accessOwner, allow("POST", s.curlCredentialsHandler)))
+	mux.HandleFunc("/api/keys", s.requireAccess(accessOwner, s.apiKeysHandler))
+	mux.HandleFunc("/api/keys/{id}", s.requireAccess(accessOwner, allow("DELETE", s.apiKeyHandler)))
 	mux.HandleFunc("/api/bundles", s.bundlesHandler)
-	mux.HandleFunc("/api/bundles/{id}", s.requireAuth(s.bundleHandler))
-	mux.HandleFunc("/shorten", s.requireAccess(accessUpload, s.shortenHandler))
-	mux.HandleFunc("/login", s.loginHandler)
-	mux.HandleFunc("/logout", s.logoutHandler)
+	mux.HandleFunc("/api/bundles/{id}", s.requireAccess(accessFull, allow("DELETE", s.bundleHandler)))
+	mux.HandleFunc("/shorten", s.requireAccess(accessUpload, allow("POST", s.shortenHandler)))
+	mux.HandleFunc("/login", allow("POST", s.loginHandler))
+	mux.HandleFunc("/logout", allow("POST", s.logoutHandler))
 	mux.HandleFunc("/check-auth", s.checkAuthHandler)
-	mux.HandleFunc("/api/capabilities", s.capabilitiesHandler)
-	mux.HandleFunc("/api/files", s.requireAuth(s.listFilesHandler))
-	mux.HandleFunc("/api/stats", s.requireAuth(s.statsHandler))
-	mux.HandleFunc("/api/urls", s.requireAuth(s.listURLsHandler))
-	mux.HandleFunc("/api/files/{hash}", s.requireAuth(s.fileHandler))
-	mux.HandleFunc("/api/urls/{code}", s.requireAuth(s.deleteURLHandler))
+	mux.HandleFunc("/api/capabilities", allow("GET, HEAD", s.capabilitiesHandler))
+	mux.HandleFunc("/api/files", s.requireAccess(accessFull, allow("GET", s.listFilesHandler)))
+	mux.HandleFunc("/api/stats", s.requireAccess(accessFull, allow("GET", s.statsHandler)))
+	mux.HandleFunc("/api/urls", s.requireAccess(accessFull, allow("GET", s.listURLsHandler)))
+	mux.HandleFunc("/api/files/{hash}", s.requireAccess(accessFull, s.fileHandler))
+	mux.HandleFunc("/api/urls/{code}", s.requireAccess(accessFull, allow("DELETE, POST", s.deleteURLHandler)))
 	return mux
 }
 
@@ -342,12 +374,12 @@ func main() {
 		uploadDir = uploadEnv
 	}
 	if err := os.MkdirAll(uploadDir, 0755); err != nil {
-		log.Fatal("Failed to create upload directory:", err)
+		log.Fatal("Failed to create upload directory: ", err)
 	}
 
 	server, err := NewServer(uploadDir, cfg)
 	if err != nil {
-		log.Fatal("Failed to create server:", err)
+		log.Fatal("Failed to create server: ", err)
 	}
 
 	log.Printf("Server starting on %s", cfg.Port)

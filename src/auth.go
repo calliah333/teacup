@@ -1,15 +1,14 @@
 package main
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
-	"encoding/json"
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,14 +18,22 @@ const (
 	loginRateLimitWindow = 5 * time.Minute
 )
 
-// loginLimiter tracks recent failed /login attempts per client IP.
+// loginLimiter tracks recent wrong owner passwords per client IP, from
+// /login and Basic Auth alike.
 type loginLimiter struct {
 	mu       sync.Mutex
-	attempts map[string][]time.Time
+	attempts map[string][]loginAttempt
+}
+
+type loginAttempt struct {
+	at time.Time
+	// guess identifies Basic Auth credentials. Clients repeat those on every
+	// request, so the same wrong ones count once. Empty for /login.
+	guess string
 }
 
 func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{attempts: make(map[string][]time.Time)}
+	return &loginLimiter{attempts: make(map[string][]loginAttempt)}
 }
 
 func clientIP(r *http.Request) string {
@@ -37,38 +44,55 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+// limiterIP is the address the login limit counts against. With TRUST_PROXY
+// that is the last X-Forwarded-For entry, the one the proxy itself added;
+// earlier ones are whatever the client sent.
+func (s *Server) limiterIP(r *http.Request) string {
+	if s.cfg.TrustProxy {
+		forwarded := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+		last := strings.TrimSpace(forwarded[strings.LastIndexByte(forwarded, ',')+1:])
+		if net.ParseIP(last) != nil {
+			return last
+		}
+	}
+	return clientIP(r)
+}
+
 // retryAfter reports how long ip must wait before another login attempt,
 // or 0 if it is allowed now.
 func (l *loginLimiter) retryAfter(ip string, now time.Time) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	times := pruneAttempts(l.attempts[ip], now.Add(-loginRateLimitWindow))
-	if len(times) == 0 {
+	return l.retryAfterLocked(ip, now)
+}
+
+func (l *loginLimiter) retryAfterLocked(ip string, now time.Time) time.Duration {
+	recent := pruneAttempts(l.attempts[ip], now.Add(-loginRateLimitWindow))
+	if len(recent) < loginRateLimitMax {
+		return 0
+	}
+	return max(recent[0].at.Add(loginRateLimitWindow).Sub(now), time.Second)
+}
+
+// check decides on a password that was found to be right or wrong. Checking
+// the limit and recording the attempt is one step, so parallel guesses can't
+// get past it, and a right password isn't given away while ip has to wait.
+func (l *loginLimiter) check(ip, guess string, right bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	if l.retryAfterLocked(ip, now) > 0 {
+		return false
+	}
+	if right {
 		delete(l.attempts, ip)
-		return 0
+		return true
 	}
-	l.attempts[ip] = times
-	if len(times) < loginRateLimitMax {
-		return 0
+	recent := pruneAttempts(l.attempts[ip], now.Add(-loginRateLimitWindow))
+	if guess == "" || !slices.ContainsFunc(recent, func(a loginAttempt) bool { return a.guess == guess }) {
+		l.attempts[ip] = append(recent, loginAttempt{now, guess})
 	}
-	wait := times[0].Add(loginRateLimitWindow).Sub(now)
-	if wait < time.Second {
-		return time.Second
-	}
-	return wait
-}
-
-func (l *loginLimiter) recordFailure(ip string, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	times := pruneAttempts(l.attempts[ip], now.Add(-loginRateLimitWindow))
-	l.attempts[ip] = append(times, now)
-}
-
-func (l *loginLimiter) reset(ip string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.attempts, ip)
+	return false
 }
 
 func (l *loginLimiter) prune(now time.Time) {
@@ -85,12 +109,12 @@ func (l *loginLimiter) prune(now time.Time) {
 	}
 }
 
-func pruneAttempts(times []time.Time, cutoff time.Time) []time.Time {
+func pruneAttempts(attempts []loginAttempt, cutoff time.Time) []loginAttempt {
 	i := 0
-	for i < len(times) && !times[i].After(cutoff) {
+	for i < len(attempts) && !attempts[i].at.After(cutoff) {
 		i++
 	}
-	return times[i:]
+	return attempts[i:]
 }
 
 type tempCredential struct {
@@ -105,14 +129,6 @@ func equal(a, b string) bool {
 	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
 }
 
-func (s *Server) generateSessionToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
-}
-
 func (s *Server) isValidSession(sessionToken string) bool {
 	s.sessionsMu.RLock()
 	defer s.sessionsMu.RUnlock()
@@ -120,15 +136,12 @@ func (s *Server) isValidSession(sessionToken string) bool {
 	return exists && expiry.After(time.Now())
 }
 
-func (s *Server) createSession() (string, error) {
-	token, err := s.generateSessionToken()
-	if err != nil {
-		return "", err
-	}
+func (s *Server) createSession() string {
+	token := randomID(52) // 260 bits
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
 	s.sessions[token] = time.Now().Add(24 * time.Hour)
-	return token, nil
+	return token
 }
 
 func (s *Server) deleteSession(sessionToken string) {
@@ -171,6 +184,18 @@ func (s *Server) getSessionToken(r *http.Request) string {
 	return cookie.Value
 }
 
+func setSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "session_token",
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   isHTTPS(r),
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
 // access is what a request may do, from least to most.
 type access int
 
@@ -190,17 +215,12 @@ const (
 	accessOwner
 )
 
-// access reports what r's credentials allow.
-func (s *Server) access(r *http.Request) access {
-	got, _ := s.identify(r)
-	return got
-}
-
 // identify reports what r's credentials allow, and the ID of the delegated
 // key when they are one. Failed Basic Auth or API key attempts are logged
 // for fail2ban.
 func (s *Server) identify(r *http.Request) (got access, keyID string) {
-	if s.isValidSession(s.getSessionToken(r)) || s.validBasicAuth(r) || s.validAPIKey(r) {
+	temp := s.validTempAuth(r)
+	if s.isValidSession(s.getSessionToken(r)) || s.validAPIKey(r) || !temp && s.validBasicAuth(r) {
 		return accessOwner, ""
 	}
 	if token := r.Header.Get("X-Api-Key"); token != "" {
@@ -208,7 +228,7 @@ func (s *Server) identify(r *http.Request) (got access, keyID string) {
 			return rec.Scope.access(), rec.ID
 		}
 	}
-	if s.validTempAuth(r) {
+	if temp {
 		return accessTemp, ""
 	}
 	s.logPresentedCredentialFailure(r)
@@ -218,21 +238,8 @@ func (s *Server) identify(r *http.Request) (got access, keyID string) {
 // authorized reports whether r may read and manage stored files and links:
 // the owner or a full-scope delegated key.
 func (s *Server) authorized(r *http.Request) bool {
-	return s.access(r) >= accessFull
-}
-
-func (s *Server) requireAuth(fn http.HandlerFunc) http.HandlerFunc {
-	return s.requireAccess(accessFull, fn)
-}
-
-// requireUploadAuth also accepts temporary curl credentials and
-// upload-scope keys.
-func (s *Server) requireUploadAuth(fn http.HandlerFunc) http.HandlerFunc {
-	return s.requireAccess(accessTemp, fn)
-}
-
-func (s *Server) requireOwner(fn http.HandlerFunc) http.HandlerFunc {
-	return s.requireAccess(accessOwner, fn)
+	got, _ := s.identify(r)
+	return got >= accessFull
 }
 
 // requireAccess answers 401 without valid credentials and 403 when they
@@ -241,20 +248,34 @@ func (s *Server) requireAccess(need access, fn http.HandlerFunc) http.HandlerFun
 	return func(w http.ResponseWriter, r *http.Request) {
 		got, keyID := s.identify(r)
 		switch {
+		case got == accessNone && s.basicAuthLimited(w, r):
+			writeError(w, http.StatusTooManyRequests, tooManyLogins)
 		case got == accessNone:
-			writeJSON(w, http.StatusUnauthorized, map[string]any{
-				"success": false,
-				"error":   "Authentication required",
-			})
+			writeError(w, http.StatusUnauthorized, "Authentication required")
 		case got < need:
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"success": false,
-				"error":   "These credentials don't allow this",
-			})
+			writeError(w, http.StatusForbidden, "These credentials don't allow this")
 		default:
 			fn(w, withKeyID(r, keyID))
 		}
 	}
+}
+
+const tooManyLogins = "Too many login attempts, please try again later"
+
+// loginLimited reports whether r's address has to wait before trying another
+// owner password, and sets Retry-After if so.
+func (s *Server) loginLimited(w http.ResponseWriter, r *http.Request) bool {
+	wait := s.loginLimit.retryAfter(s.limiterIP(r), time.Now())
+	if wait == 0 {
+		return false
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())))
+	return true
+}
+
+func (s *Server) basicAuthLimited(w http.ResponseWriter, r *http.Request) bool {
+	_, _, basic := r.BasicAuth()
+	return basic && s.loginLimited(w, r)
 }
 
 // logAuthFailure writes the line fail2ban matches:
@@ -263,18 +284,14 @@ func (s *Server) requireAccess(need access, fn http.HandlerFunc) http.HandlerFun
 //
 // forwarded is client-controlled unless a trusted proxy overwrites it.
 func logAuthFailure(r *http.Request, method string) {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	log.Printf("auth failure: remote=%s forwarded=%q method=%s", host, r.Header.Get("X-Forwarded-For"), method)
+	log.Printf("auth failure: remote=%s forwarded=%q method=%s", clientIP(r), r.Header.Get("X-Forwarded-For"), method)
 }
 
 // logPresentedCredentialFailure logs failed Basic Auth or API key attempts.
 // Missing or expired session cookies are not logged: the UI makes those
 // requests routinely.
 func (s *Server) logPresentedCredentialFailure(r *http.Request) {
-	if _, _, ok := r.BasicAuth(); ok && !s.validTempAuth(r) {
+	if _, _, ok := r.BasicAuth(); ok {
 		logAuthFailure(r, "basic")
 	} else if r.Header.Get("X-Api-Key") != "" {
 		logAuthFailure(r, "api-key")
@@ -289,10 +306,12 @@ func (s *Server) validAPIKey(r *http.Request) bool {
 
 func (s *Server) validBasicAuth(r *http.Request) bool {
 	username, password, ok := r.BasicAuth()
-	if !ok {
-		return false
-	}
-	// Evaluate both comparisons so timing doesn't reveal a correct username.
+	return ok && s.loginLimit.check(s.limiterIP(r), tokenHash(username+":"+password), s.ownerCredentials(username, password))
+}
+
+// ownerCredentials evaluates both comparisons so timing doesn't reveal a
+// correct username.
+func (s *Server) ownerCredentials(username, password string) bool {
 	userOK := equal(username, s.cfg.Username)
 	passOK := equal(password, s.cfg.Password)
 	return userOK && passOK
@@ -311,44 +330,17 @@ func (s *Server) validTempAuth(r *http.Request) bool {
 }
 
 func (s *Server) curlCredentialsHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	username, err := s.generateSessionToken()
-	if err != nil {
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-	password, err := s.generateSessionToken()
-	if err != nil {
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-	username = "temp-" + username[:12]
-	password = password[:32]
+	username, password := "temp-"+randomID(12), randomID(32)
 	expires := time.Now().Add(5 * time.Minute)
 	s.sessionsMu.Lock()
 	s.tempAuth[username] = tempCredential{password: password, expires: expires}
 	s.sessionsMu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{"username": username, "password": password, "expires": expires})
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "username": username, "password": password, "expires": expires})
 }
 
 func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	ip := clientIP(r)
-	now := time.Now()
-	if wait := s.loginLimit.retryAfter(ip, now); wait > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())))
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{
-			"success": false,
-			"error":   "Too many login attempts, please try again later",
-		})
+	if s.loginLimited(w, r) {
+		writeError(w, http.StatusTooManyRequests, tooManyLogins)
 		return
 	}
 
@@ -357,82 +349,28 @@ func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
-	if err := json.NewDecoder(r.Body).Decode(&creds); err != nil {
-		http.Error(w, "Invalid request", http.StatusBadRequest)
+	if !decodeJSON(w, r, &creds) {
 		return
 	}
 
-	// Evaluate both comparisons so timing doesn't reveal a correct username.
-	userOK := equal(creds.Username, s.cfg.Username)
-	passOK := equal(creds.Password, s.cfg.Password)
-	if !userOK || !passOK {
-		s.loginLimit.recordFailure(ip, now)
+	if !s.loginLimit.check(s.limiterIP(r), "", s.ownerCredentials(creds.Username, creds.Password)) {
 		logAuthFailure(r, "login")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"success": false,
-			"error":   "Invalid username or password",
-		})
-		return
-	}
-	s.loginLimit.reset(ip)
-
-	sessionToken, err := s.createSession()
-	if err != nil {
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeError(w, http.StatusUnauthorized, "Invalid username or password")
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     "session_token",
-		Value:    sessionToken,
-		Path:     "/",
-		MaxAge:   86400, // 24 hours
-		HttpOnly: true,
-		Secure:   isHTTPS(r),
-		SameSite: http.SameSiteStrictMode,
-	})
+	setSessionCookie(w, r, s.createSession(), 86400) // 24 hours
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success": true,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
 func (s *Server) logoutHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	sessionToken := s.getSessionToken(r)
-	if sessionToken != "" {
-		s.deleteSession(sessionToken)
-	}
-
-	http.SetCookie(w, &http.Cookie{
-		Name:     "session_token",
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   isHTTPS(r),
-		SameSite: http.SameSiteStrictMode,
-	})
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success": true,
-	})
+	s.deleteSession(s.getSessionToken(r))
+	setSessionCookie(w, r, "", -1)
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
 func (s *Server) checkAuthHandler(w http.ResponseWriter, r *http.Request) {
 	sessionToken := s.getSessionToken(r)
-	authenticated := s.isValidSession(sessionToken)
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"authenticated": authenticated,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticated": s.isValidSession(sessionToken)})
 }

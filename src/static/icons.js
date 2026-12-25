@@ -16,10 +16,6 @@ export const ICONS = {
     download: icon('<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>'),
     lock: icon('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 'h-3 w-3'),
     spinner: icon('<path d="M12 3a9 9 0 1 0 9 9"/>', 'h-4 w-4 animate-spin'),
-    // The public pages' theme icons (pageHeader in pages.go)
-    themeLight: icon('<circle cx="12" cy="12" r="4"/><path d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.4 6.4-.7-.7M6.3 6.3l-.7-.7m12.8 0-.7.7M6.3 17.7l-.7.7"/>', 'h-[1.125rem] w-[1.125rem]'),
-    themeDark: icon('<path d="M20.4 15.4A9 9 0 0 1 8.6 3.6 9 9 0 1 0 20.4 15.4z"/>', 'h-[1.125rem] w-[1.125rem]'),
-    themeSystem: icon('<path d="M9.8 17 9 20l-1 1h8l-1-1-.8-3M3 13h18M5 17h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2z"/>', 'h-[1.125rem] w-[1.125rem]'),
 };
 
 const TYPE_ICONS = {

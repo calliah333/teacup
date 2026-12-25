@@ -53,7 +53,6 @@ type fileViewedEvent struct {
 type webhook struct {
 	url, secret string
 	client      *http.Client
-	backoff     []time.Duration
 
 	mu     sync.Mutex // guards closed and sends on queue
 	closed bool
@@ -105,7 +104,6 @@ func newWebhook(url, secret string) *webhook {
 			// configure.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		backoff:  webhookBackoff,
 		queue:    make(chan []byte, webhookQueueSize),
 		stopping: make(chan struct{}),
 		done:     make(chan struct{}),
@@ -201,11 +199,11 @@ func (h *webhook) deliver(body []byte) {
 		if err == nil {
 			return
 		}
-		if !retry || stopping || attempt == len(h.backoff) {
+		if !retry || stopping || attempt == len(webhookBackoff) {
 			log.Printf("Webhook delivery failed after %d attempt(s): %v", attempt+1, err)
 			return
 		}
-		timer := time.NewTimer(h.backoff[attempt])
+		timer := time.NewTimer(webhookBackoff[attempt])
 		select {
 		case <-timer.C:
 		case <-h.stopping: // one last try right away

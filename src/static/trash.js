@@ -1,6 +1,6 @@
 // Deleting with undo. An item disappears at once; the request goes out when
 // the undo time is over, or right away when the page is being left.
-import { api, runLimited } from './util.js';
+import { api, plural, runLimited } from './util.js';
 import { data, notify, onLoaded, reload } from './data.js';
 import { toast } from './ui.js';
 
@@ -22,7 +22,7 @@ const NOUNS = { file: 'file', paste: 'paste', link: 'short link', bundle: 'bundl
 export function describe(items) {
     const kinds = new Set(items.map(item => item.kind));
     const noun = kinds.size === 1 ? NOUNS[items[0].kind] : 'item';
-    return `${items.length} ${noun}${items.length === 1 ? '' : 's'}`;
+    return plural(items.length, noun);
 }
 
 async function remove(item) {
@@ -53,7 +53,7 @@ function finish(items, errors) {
 
 export function trash(items) {
     if (!items.length) return;
-    const batch = { items, sent: false };
+    const batch = { items, sent: null }; // sent: the promise of its deletion
     for (const item of items) pending.set(item.key, batch);
     batch.toast = toast(items.length === 1 ? `Deleted ${shorten(items[0].name)}` : `Deleted ${describe(items)}`, {
         keep: true,
@@ -75,13 +75,19 @@ function undo(batch) {
     notify();
 }
 
-async function commit(batch) {
-    if (batch.sent) return;
-    batch.sent = true;
-    clearTimeout(batch.timer);
-    batch.toast.close();
-    // All at once: when the page is going away there is no later
-    finish(batch.items, await runLimited(batch.items, Infinity, remove));
+// Resolves when the batch has been deleted, also when that is under way already
+function commit(batch) {
+    if (!batch.sent) {
+        clearTimeout(batch.timer);
+        batch.toast.close();
+        // All at once: when the page is going away there is no later
+        send(batch, Infinity);
+    }
+    return batch.sent;
+}
+
+function send(batch, parallel) {
+    batch.sent = runLimited(batch.items, parallel, remove).then(errors => finish(batch.items, errors));
 }
 
 export function undoLast() {
@@ -91,7 +97,7 @@ export function undoLast() {
     undo(batch);
 }
 
-// Sends every waiting deletion now
+// Sends every waiting deletion now and waits for all of them
 export function flushTrash() {
     return Promise.all([...new Set(pending.values())].map(commit));
 }
@@ -104,15 +110,12 @@ export async function releaseKey(key) {
 
 // Deletes without undo, for batches too big to flush when the page goes away.
 // Resolves to the items that couldn't be deleted.
-export async function deleteNow(items, onProgress) {
-    let done = 0;
-    for (const item of items) pending.set(item.key, { items, sent: true });
+export function deleteNow(items) {
+    const batch = { items };
+    for (const item of items) pending.set(item.key, batch);
+    send(batch, 4);
     notify();
-    const errors = await runLimited(items, 4, async item => {
-        await remove(item);
-        onProgress(++done);
-    });
-    return finish(items, errors);
+    return batch.sent;
 }
 
 window.addEventListener('pagehide', flushTrash);

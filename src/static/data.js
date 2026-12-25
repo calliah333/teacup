@@ -6,7 +6,6 @@ export const data = {
     items: [],
     keys: [],
     stats: null,
-    bundles: true, // false when the server has no bundle support
     loaded: false,
     error: '',
 };
@@ -33,7 +32,7 @@ function fileItem(f) {
         encrypted: Boolean(f.encrypted),
         keyId: f.key_id || '',
         url: f.url,
-        link: ownLink(f.page_url || f.view_url || f.url),
+        link: ownLink(f.page_url),
         search: `${f.filename}\n${f.hash}`.toLowerCase(),
     };
 }
@@ -64,7 +63,7 @@ function bundleItem(b) {
         id: b.id,
         name,
         count: b.file_count,
-        size: b.size ?? null,
+        size: b.size,
         created: Date.parse(b.created_time),
         // Lives as long as its files; undefined sorts and shows apart from "never"
         expires: undefined,
@@ -91,15 +90,14 @@ export async function reload() {
     // A newer load, or signing out, makes this one stale
     if (run !== latest) return;
     const kept = kinds => data.items.filter(item => kinds.includes(item.kind));
-    data.bundles = bundles.status === 'fulfilled' || bundles.reason.status !== 404;
     data.items = [
-        ...(files.value ? (files.value.files || []).map(fileItem) : kept(['file', 'paste'])),
-        ...(urls.value ? (urls.value.urls || []).map(linkItem) : kept(['link'])),
-        ...(bundles.value ? (bundles.value.bundles || []).map(bundleItem) : data.bundles ? kept(['bundle']) : []),
+        ...(files.value ? files.value.files.map(fileItem) : kept(['file', 'paste'])),
+        ...(urls.value ? urls.value.urls.map(linkItem) : kept(['link'])),
+        ...(bundles.value ? bundles.value.bundles.map(bundleItem) : kept(['bundle'])),
     ];
-    if (keys.value) data.keys = keys.value.keys || [];
+    if (keys.value) data.keys = keys.value.keys;
     data.stats = stats.value || data.stats;
-    data.error = [files, urls, data.bundles ? bundles : files].find(r => r.status === 'rejected')?.reason.message || '';
+    data.error = [files, urls, bundles].find(r => r.status === 'rejected')?.reason.message || '';
     data.loaded = true;
     loadedAt = Date.now();
     if (!data.error) settled(started);

@@ -2,10 +2,11 @@ services:
   teacup:
     build: .
     ports:
-      - "${PORT}:${PORT}"
+      - "${PORT:-8080}:${PORT:-8080}"
     volumes:
       - ./uploads:/app/uploads
       - ./.env:/app/.env:ro
     environment:
-      - UPLOAD_DIR=/app/uploads
+      # Also tells the image's health check where to look
+      - PORT=${PORT:-8080}
     restart: unless-stopped

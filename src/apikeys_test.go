@@ -12,10 +12,7 @@ import (
 // createTestKey makes a delegated key through the API as the owner.
 func createTestKey(t *testing.T, s *Server, body string) (apiKeyInfo, string) {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/keys", strings.NewReader(body))
-	req.SetBasicAuth("admin", "secret")
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
+	rec := asOwner(s, http.MethodPost, "/api/keys", body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create key %s: status %d, %s", body, rec.Code, rec.Body)
 	}
@@ -38,9 +35,7 @@ func withKey(t *testing.T, s *Server, token, method, path, body string) *httptes
 	if strings.HasPrefix(body, "{") {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
-	return rec
+	return serve(s, req)
 }
 
 func TestAPIKeyScopes(t *testing.T) {
@@ -79,8 +74,7 @@ func TestAPIKeyScopes(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/upload", body)
 	req.Header.Set("Content-Type", ct)
 	req.Header.Set("X-Api-Key", upToken)
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
+	rec := serve(s, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("chibisafe upload with key: status %d, %s", rec.Code, rec.Body)
 	}
@@ -99,16 +93,13 @@ func TestAPIKeyLifecycle(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous list: status %d", rec.Code)
 	}
-	req := httptest.NewRequest(http.MethodGet, "/api/keys", nil)
-	req.SetBasicAuth("admin", "secret")
-	rec = httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
+	rec = asOwner(s, http.MethodGet, "/api/keys", "")
 	if strings.Contains(rec.Body.String(), token) || strings.Contains(rec.Body.String(), "sha256") || !strings.Contains(rec.Body.String(), key.ID) {
 		t.Errorf("list: %s", rec.Body)
 	}
 
 	// The token is only stored hashed.
-	if stored, _ := s.apiKeys.get(key.ID); stored.TokenHash == token || stored.TokenHash != hashAPIKey(token) {
+	if stored, _ := s.apiKeys.get(key.ID); stored.TokenHash != tokenHash(token) {
 		t.Errorf("stored %+v", stored)
 	}
 
@@ -127,12 +118,8 @@ func TestAPIKeyLifecycle(t *testing.T) {
 	}
 
 	// Revoked keys stop working.
-	_, token2 := createTestKey(t, s, `{"name":"other"}`)
-	id2 := strings.Split(strings.TrimPrefix(token2, apiKeyPrefix), "_")[0]
-	req = httptest.NewRequest(http.MethodDelete, "/api/keys/"+id2, nil)
-	req.SetBasicAuth("admin", "secret")
-	rec = httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
+	key2, token2 := createTestKey(t, s, `{"name":"other"}`)
+	rec = asOwner(s, http.MethodDelete, "/api/keys/"+key2.ID, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("revoke: status %d", rec.Code)
 	}
@@ -145,10 +132,7 @@ func TestAPIKeyValidation(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t, testConfig())
 	for _, body := range []string{`{"name":""}`, `{"name":"x","scope":"admin"}`, `{"name":"x","ttl_seconds":-1}`, `{"name":"` + strings.Repeat("a", 65) + `"}`} {
-		req := httptest.NewRequest(http.MethodPost, "/api/keys", strings.NewReader(body))
-		req.SetBasicAuth("admin", "secret")
-		rec := httptest.NewRecorder()
-		s.routes().ServeHTTP(rec, req)
+		rec := asOwner(s, http.MethodPost, "/api/keys", body)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status %d", body, rec.Code)
 		}

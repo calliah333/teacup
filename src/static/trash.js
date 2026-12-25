@@ -4,7 +4,8 @@ import { api, runLimited } from './util.js';
 import { data, notify, onLoaded, reload } from './data.js';
 import { toast } from './ui.js';
 
-const UNDO_MS = 5000;
+// Browser tests may shorten this with window.TEACUP_UNDO_MS (see e2e/)
+const undoMs = () => Number(window.TEACUP_UNDO_MS) || 5000;
 const pending = new Map(); // item key -> batch
 const gone = new Map(); // item key -> when its deletion finished
 const goneListeners = [];
@@ -59,7 +60,7 @@ export function trash(items) {
         duration: Infinity,
         actions: [{ label: 'Undo', run: () => undo(batch) }],
     });
-    batch.timer = setTimeout(() => commit(batch), UNDO_MS);
+    batch.timer = setTimeout(() => commit(batch), undoMs());
     notify();
 }
 

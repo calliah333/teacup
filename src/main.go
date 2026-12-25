@@ -67,6 +67,8 @@ type Server struct {
 	files      *store[FileRecord]
 	urls       *store[URLRecord]
 	apiKeys    *store[APIKeyRecord]
+	bundles    *store[BundleRecord]
+	webhook    *webhook // nil without WEBHOOK_URL
 	sessions   map[string]time.Time
 	sessionsMu sync.RWMutex
 	tempAuth   map[string]tempCredential
@@ -91,35 +93,51 @@ func NewServer(uploadDir string, cfg Config) (*Server, error) {
 		loginLimit: newLoginLimiter(),
 		stopCh:     make(chan struct{}),
 	}
+	// File timers can fire before the bundles are loaded; their cleanup waits
+	// for this. s.bundles stays nil when startup fails.
+	bundlesReady := make(chan struct{})
+	defer close(bundlesReady)
 	var err error
 	s.files, err = openStore(filepath.Join(uploadDir, "files.json"), s.prepareFile, func(f FileRecord) {
 		s.removeFile(f)
 		log.Printf("Deleted expired file: %s (%s)", f.Filename, f.Hash)
+	}, func(f FileRecord) {
+		<-bundlesReady
+		s.removeFromBundles(f.Hash)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to load files: %w", err)
 	}
 	s.urls, err = openStore(filepath.Join(uploadDir, "urls.json"), nil, func(u URLRecord) {
 		log.Printf("Expired URL: %s (%s)", u.OriginalURL, u.ShortCode)
-	})
+	}, nil)
 	if err != nil {
 		s.files.close()
 		return nil, fmt.Errorf("failed to load URLs: %w", err)
 	}
 	s.apiKeys, err = openStore(filepath.Join(uploadDir, "apikeys.json"), nil, func(k APIKeyRecord) {
 		log.Printf("Expired API key %q (%s)", k.Name, k.ID)
-	})
+	}, nil)
 	if err != nil {
 		s.files.close()
 		s.urls.close()
 		return nil, fmt.Errorf("failed to load API keys: %w", err)
 	}
+	s.bundles, err = openStore(filepath.Join(uploadDir, "bundles.json"), s.prepareBundle, nil, nil)
+	if err != nil {
+		s.files.close()
+		s.urls.close()
+		s.apiKeys.close()
+		return nil, fmt.Errorf("failed to load bundles: %w", err)
+	}
+	s.webhook = newWebhook(cfg.WebhookURL, cfg.WebhookSecret)
 
 	go s.cleanupSessions()
 	return s, nil
 }
 
-// Close stops background goroutines and flushes any pending store updates.
+// Close stops background goroutines, flushes any pending store updates and
+// gives queued webhook events a few seconds to go out.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
 		close(s.stopCh)
@@ -132,6 +150,10 @@ func (s *Server) Close() {
 		if s.apiKeys != nil {
 			s.apiKeys.close()
 		}
+		if s.bundles != nil {
+			s.bundles.close()
+		}
+		s.webhook.close(webhookDrainTimeout)
 	})
 }
 
@@ -145,8 +167,8 @@ func (s *Server) indexHandler(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "frame-ancestors 'none'")
-	indexTmpl.Execute(w, nil)
+	h.Set("Content-Security-Policy", indexCSP)
+	indexTmpl.Execute(w, map[string]any{"Languages": languages})
 }
 
 func (s *Server) healthzHandler(w http.ResponseWriter, r *http.Request) {
@@ -266,9 +288,15 @@ func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.indexHandler)
 	mux.HandleFunc("/healthz", s.healthzHandler)
+	mux.HandleFunc("/static/{name}", s.staticHandler)
 	mux.HandleFunc("/s/{code}", s.redirectHandler)
 	mux.HandleFunc("/p/{hash}", s.pasteViewHandler)
+	mux.HandleFunc("/f/{hash}", s.landingHandler)
+	mux.HandleFunc("/f/{hash}/status", s.fileStatusHandler)
 	mux.HandleFunc("/d/{hash}", s.deletionHandler)
+	mux.HandleFunc("/b/{id}", s.bundlePageHandler)
+	mux.HandleFunc("/b/{id}/zip", s.bundleZipHandler)
+	mux.HandleFunc("/b/{id}/thumb/{hash}", s.bundleThumbHandler)
 	mux.HandleFunc("/upload", s.requireUploadAuth(s.uploadHandler))
 	mux.HandleFunc("/paste", s.requireUploadAuth(s.pasteHandler))
 	// The rest of the path names the paste, so `curl -T main.go host/paste/`
@@ -278,6 +306,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("/api/curl-credentials", s.requireOwner(s.curlCredentialsHandler))
 	mux.HandleFunc("/api/keys", s.requireOwner(s.apiKeysHandler))
 	mux.HandleFunc("/api/keys/{id}", s.requireOwner(s.apiKeyHandler))
+	mux.HandleFunc("/api/bundles", s.bundlesHandler)
+	mux.HandleFunc("/api/bundles/{id}", s.requireAuth(s.bundleHandler))
 	mux.HandleFunc("/shorten", s.requireAccess(accessUpload, s.shortenHandler))
 	mux.HandleFunc("/login", s.loginHandler)
 	mux.HandleFunc("/logout", s.logoutHandler)
@@ -301,6 +331,10 @@ func main() {
 	log.Printf("File size limit: %d MB, max %d files per request", cfg.MaxFileSize>>20, cfg.MaxFilesPerRequest)
 	if cfg.MaxStorage > 0 {
 		log.Printf("Storage limit: %d MB", cfg.MaxStorage>>20)
+	}
+
+	if cfg.WebhookURL != "" {
+		log.Printf("Webhook enabled: %s", webhookHost(cfg.WebhookURL))
 	}
 
 	uploadDir := "./uploads"

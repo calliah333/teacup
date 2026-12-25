@@ -19,6 +19,8 @@ type URLRecord struct {
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	// Clicks counts redirects, not counting the owner's.
 	Clicks int `json:"clicks,omitempty"`
+	// KeyID is the delegated API key that made the link, empty for the owner.
+	KeyID string `json:"key_id,omitempty"`
 }
 
 func (u URLRecord) key() string        { return u.ShortCode }
@@ -29,8 +31,8 @@ var errShortCodeTaken = errors.New("short code taken")
 
 // addURL stores a URL under customCode, or under a fresh random code when
 // customCode is empty.
-func (s *Server) addURL(originalURL, customCode string, expiresAt time.Time) (URLRecord, error) {
-	rec := URLRecord{OriginalURL: originalURL, CreatedTime: time.Now(), ExpiresAt: expiresAt}
+func (s *Server) addURL(originalURL, customCode string, expiresAt time.Time, keyID string) (URLRecord, error) {
+	rec := URLRecord{OriginalURL: originalURL, CreatedTime: time.Now(), ExpiresAt: expiresAt, KeyID: keyID}
 	for {
 		rec.ShortCode = customCode
 		if customCode == "" {
@@ -111,7 +113,7 @@ func (s *Server) shortenHandler(w http.ResponseWriter, r *http.Request) {
 		expiresAt = time.Now().Add(time.Duration(min(req.TTLSeconds, math.MaxInt64/int64(time.Second))) * time.Second)
 	}
 
-	rec, err := s.addURL(req.URL, customCode, expiresAt)
+	rec, err := s.addURL(req.URL, customCode, expiresAt, requestKeyID(r))
 	if errors.Is(err, errShortCodeTaken) {
 		fail(http.StatusConflict, "Custom code is already taken")
 		return
@@ -156,6 +158,7 @@ type urlInfo struct {
 	CreatedTime time.Time `json:"created_time"`
 	ExpiresAt   time.Time `json:"expires_at,omitzero"`
 	Clicks      int       `json:"clicks"`
+	KeyID       string    `json:"key_id,omitempty"`
 }
 
 func (s *Server) listURLsHandler(w http.ResponseWriter, r *http.Request) {

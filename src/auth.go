@@ -190,22 +190,29 @@ const (
 	accessOwner
 )
 
-// access reports what r's credentials allow. Failed Basic Auth or API key
-// attempts are logged for fail2ban.
+// access reports what r's credentials allow.
 func (s *Server) access(r *http.Request) access {
+	got, _ := s.identify(r)
+	return got
+}
+
+// identify reports what r's credentials allow, and the ID of the delegated
+// key when they are one. Failed Basic Auth or API key attempts are logged
+// for fail2ban.
+func (s *Server) identify(r *http.Request) (got access, keyID string) {
 	if s.isValidSession(s.getSessionToken(r)) || s.validBasicAuth(r) || s.validAPIKey(r) {
-		return accessOwner
+		return accessOwner, ""
 	}
 	if token := r.Header.Get("X-Api-Key"); token != "" {
 		if rec, ok := s.lookupAPIKey(token); ok {
-			return rec.Scope.access()
+			return rec.Scope.access(), rec.ID
 		}
 	}
 	if s.validTempAuth(r) {
-		return accessTemp
+		return accessTemp, ""
 	}
 	s.logPresentedCredentialFailure(r)
-	return accessNone
+	return accessNone, ""
 }
 
 // authorized reports whether r may read and manage stored files and links:
@@ -232,7 +239,8 @@ func (s *Server) requireOwner(fn http.HandlerFunc) http.HandlerFunc {
 // don't allow enough.
 func (s *Server) requireAccess(need access, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		switch got := s.access(r); {
+		got, keyID := s.identify(r)
+		switch {
 		case got == accessNone:
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"success": false,
@@ -244,7 +252,7 @@ func (s *Server) requireAccess(need access, fn http.HandlerFunc) http.HandlerFun
 				"error":   "These credentials don't allow this",
 			})
 		default:
-			fn(w, r)
+			fn(w, withKeyID(r, keyID))
 		}
 	}
 }

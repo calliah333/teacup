@@ -1,0 +1,149 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+    color-scheme: light;
+    --page: 210 40% 98%;
+    --background: 0 0% 100%;
+    --foreground: 222.2 84% 4.9%;
+    --card: 0 0% 100%;
+    --card-foreground: 222.2 84% 4.9%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222.2 84% 4.9%;
+    --primary: 221.2 83.2% 53.3%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 210 40% 96.1%;
+    --secondary-foreground: 222.2 47.4% 11.2%;
+    --muted: 210 40% 96.1%;
+    --muted-foreground: 215.4 16.3% 46.9%;
+    --accent: 210 40% 96.1%;
+    --accent-foreground: 222.2 47.4% 11.2%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 214.3 31.8% 91.4%;
+    --input: 214.3 31.8% 91.4%;
+    --ring: 221.2 83.2% 53.3%;
+}
+.dark {
+    color-scheme: dark;
+    --page: 222.2 84% 4.9%;
+    --background: 222.2 84% 4.9%;
+    --foreground: 210 40% 98%;
+    --card: 222.2 47% 8%;
+    --card-foreground: 210 40% 98%;
+    --popover: 222.2 47% 8%;
+    --popover-foreground: 210 40% 98%;
+    --primary: 217.2 91.2% 59.8%;
+    --primary-foreground: 222.2 47.4% 11.2%;
+    --secondary: 217.2 32.6% 17.5%;
+    --secondary-foreground: 210 40% 98%;
+    --muted: 217.2 32.6% 17.5%;
+    --muted-foreground: 215 20.2% 65.1%;
+    --accent: 217.2 32.6% 17.5%;
+    --accent-foreground: 210 40% 98%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 217.2 32.6% 17.5%;
+    --input: 217.2 32.6% 22%;
+    --ring: 224.3 76.3% 48%;
+}
+
+@layer base {
+    * {
+        @apply border-border;
+    }
+    body {
+        @apply bg-page text-foreground;
+    }
+}
+
+/* Controls shared by index.html and the scripts */
+@layer components {
+    .card {
+        @apply rounded-lg border border-border bg-card text-card-foreground shadow-sm;
+    }
+    .btn {
+        @apply inline-flex min-h-10 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-input bg-card px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9;
+    }
+    .btn-primary {
+        @apply border-primary bg-primary px-4 text-primary-foreground hover:bg-primary/90 focus-visible:ring-offset-2;
+    }
+    .btn-danger {
+        @apply border-red-600 bg-red-600 text-white hover:bg-red-700 focus-visible:ring-offset-2;
+    }
+    .btn-ghost {
+        @apply border-transparent bg-transparent text-muted-foreground hover:text-foreground;
+    }
+    .icon-btn {
+        @apply inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 md:h-9 md:w-9;
+    }
+    .icon-btn-danger {
+        @apply hover:bg-red-600/10 hover:text-red-700 dark:hover:text-red-400;
+    }
+    /* 16px text on phones: iOS zooms the page into anything smaller */
+    .field {
+        @apply min-h-10 rounded-md border border-input bg-background px-3 text-base text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-red-600 md:min-h-9 md:text-sm;
+    }
+    .check {
+        @apply h-4 w-4 shrink-0 cursor-pointer accent-blue-600 disabled:cursor-not-allowed;
+    }
+    /* A radio button drawn as a chip: <label class="chip"><input><span> */
+    .chip {
+        @apply relative inline-flex cursor-pointer;
+    }
+    .chip input {
+        @apply pointer-events-none absolute inset-0 m-0 h-full w-full opacity-0;
+    }
+    .chip > span {
+        @apply inline-flex min-h-10 min-w-10 items-center justify-center whitespace-nowrap rounded-md border border-input bg-card px-2.5 text-sm transition-colors md:min-h-8;
+    }
+    .chip:hover > span {
+        @apply bg-accent;
+    }
+    .chip input:checked + span {
+        @apply border-primary bg-primary/10 font-medium text-blue-700 dark:text-blue-300;
+    }
+    .chip input:focus-visible + span {
+        @apply ring-2 ring-ring;
+    }
+    .alert-error {
+        @apply rounded-md border border-red-600/40 bg-red-600/10 px-3 py-2 text-sm text-red-700 dark:text-red-300;
+    }
+    .hint {
+        @apply text-xs text-muted-foreground;
+    }
+    .link {
+        @apply rounded-sm text-blue-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-blue-400;
+    }
+    kbd {
+        @apply rounded border border-border bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground;
+    }
+    dialog {
+        @apply m-auto max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-border bg-card p-0 text-card-foreground shadow-lg;
+    }
+    dialog[open] {
+        @apply flex flex-col;
+    }
+    dialog::backdrop {
+        background: rgb(2 6 23 / 0.5);
+    }
+}
+
+html:has(dialog[open]) {
+    overflow: hidden;
+}
+html {
+    scrollbar-gutter: stable;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}

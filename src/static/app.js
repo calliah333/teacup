@@ -2269,5 +2269,3 @@ if (restoreDraft()) setUploadMode('text');
 updatePasteStats();
 loadConfig();
 checkAuth();
-
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

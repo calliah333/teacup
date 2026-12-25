@@ -16,16 +16,14 @@ import (
 var staticFS embed.FS
 
 var staticTypes = map[string]string{
-	".css":         "text/css; charset=utf-8",
-	".js":          "text/javascript; charset=utf-8",
-	".png":         "image/png",
-	".svg":         "image/svg+xml",
-	".webmanifest": "application/manifest+json",
+	".css": "text/css; charset=utf-8",
+	".js":  "text/javascript; charset=utf-8",
+	".svg": "image/svg+xml",
 }
 
 // indexCSP lets the web UI load only teacup's own scripts. Inline styles
 // stay allowed for the style attributes the UI sets.
-const indexCSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+const indexCSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
 type staticAsset struct {
 	data []byte
@@ -50,16 +48,7 @@ var staticAssets = func() map[string]staticAsset {
 }()
 
 func (s *Server) staticHandler(w http.ResponseWriter, r *http.Request) {
-	serveStatic(w, r, r.PathValue("name"))
-}
-
-// staticFile serves one asset at a fixed path. The service worker and
-// manifest live at the root because a worker controls only its own directory.
-func staticFile(name string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { serveStatic(w, r, name) }
-}
-
-func serveStatic(w http.ResponseWriter, r *http.Request, name string) {
+	name := r.PathValue("name")
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -77,10 +66,4 @@ func serveStatic(w http.ResponseWriter, r *http.Request, name string) {
 	h.Set("Cache-Control", "no-cache")
 	h.Set("ETag", asset.etag)
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(asset.data))
-}
-
-// shareTargetHandler is reached only when the service worker, which handles
-// shares to the installed app, isn't running yet.
-func (s *Server) shareTargetHandler(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

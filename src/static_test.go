@@ -22,7 +22,7 @@ func TestStaticAssets(t *testing.T) {
 	if len(refs) < 5 {
 		t.Fatalf("found only %d assets in the page", len(refs))
 	}
-	for _, ref := range append(refs, []string{"", "/sw.js"}) {
+	for _, ref := range refs {
 		w := get(ref[1], "")
 		if w.Code != http.StatusOK || w.Header().Get("Content-Type") == "" {
 			t.Errorf("%s: status %d, type %q", ref[1], w.Code, w.Header().Get("Content-Type"))

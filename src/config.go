@@ -19,8 +19,10 @@ type Config struct {
 	DefaultTTL         time.Duration
 	MaxTTL             time.Duration // 0 means no maximum
 	AllowPermanent     bool
-	HashLength         int   // characters in generated file IDs
-	MaxStorage         int64 // bytes across all files; 0 means no cap
+	HashLength         int    // characters in generated file IDs
+	MaxStorage         int64  // bytes across all files; 0 means no cap
+	WebhookURL         string // receives file.viewed events; empty disables them
+	WebhookSecret      string // signs webhook bodies; empty leaves them unsigned
 }
 
 func defaultConfig() Config {
@@ -46,6 +48,8 @@ var configEnvKeys = []string{
 	"MAX_TTL_HOURS",
 	"ALLOW_PERMANENT",
 	"HASH_LENGTH",
+	"WEBHOOK_URL",
+	"WEBHOOK_SECRET",
 }
 
 func applyConfigSetting(cfg *Config, key, value string) error {
@@ -79,6 +83,14 @@ func applyConfigSetting(cfg *Config, key, value string) error {
 		cfg.MaxTTL, parseErr = parseHours(value)
 	case "allow_permanent":
 		cfg.AllowPermanent, parseErr = strconv.ParseBool(value)
+	case "webhook_url":
+		// The URL may hold credentials, so errors never quote it.
+		if err := validateWebhookURL(value); err != nil {
+			return fmt.Errorf("invalid WEBHOOK_URL: %w", err)
+		}
+		cfg.WebhookURL = value
+	case "webhook_secret":
+		cfg.WebhookSecret = value
 	case "hash_length":
 		cfg.HashLength, parseErr = parsePositiveInt(value, maxHashLength)
 		if parseErr == nil && cfg.HashLength < minHashLength {

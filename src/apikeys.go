@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -56,6 +57,10 @@ type APIKeyRecord struct {
 	// ExpiresAt is zero for keys that never expire.
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	LastUsed  time.Time `json:"last_used,omitzero"`
+	// Uploads and BytesUploaded count every file and paste stored with the
+	// key, including ones that are gone by now.
+	Uploads       int64 `json:"uploads,omitempty"`
+	BytesUploaded int64 `json:"bytes_uploaded,omitempty"`
 }
 
 func (k APIKeyRecord) key() string        { return k.ID }
@@ -71,17 +76,22 @@ type apiKeyInfo struct {
 	CreatedTime time.Time   `json:"created_time"`
 	ExpiresAt   time.Time   `json:"expires_at,omitzero"`
 	LastUsed    time.Time   `json:"last_used,omitzero"`
+	// Cumulative; see APIKeyRecord.
+	Uploads       int64 `json:"uploads"`
+	BytesUploaded int64 `json:"bytes_uploaded"`
 }
 
 func newAPIKeyInfo(k APIKeyRecord) apiKeyInfo {
 	return apiKeyInfo{
-		ID:          k.ID,
-		Name:        k.Name,
-		Scope:       k.Scope,
-		Prefix:      apiKeyPrefix + k.ID,
-		CreatedTime: k.CreatedTime,
-		ExpiresAt:   k.ExpiresAt,
-		LastUsed:    k.LastUsed,
+		ID:            k.ID,
+		Name:          k.Name,
+		Scope:         k.Scope,
+		Prefix:        apiKeyPrefix + k.ID,
+		CreatedTime:   k.CreatedTime,
+		ExpiresAt:     k.ExpiresAt,
+		LastUsed:      k.LastUsed,
+		Uploads:       k.Uploads,
+		BytesUploaded: k.BytesUploaded,
 	}
 }
 
@@ -118,6 +128,37 @@ func (s *Server) lookupAPIKey(token string) (APIKeyRecord, bool) {
 		s.apiKeys.updateDeferred(id, func(k *APIKeyRecord) { k.LastUsed = now })
 	}
 	return rec, true
+}
+
+type keyIDContextKey struct{}
+
+// withKeyID notes on r which delegated key authenticated it. Uploads take
+// their attribution from here rather than checking the header again, so one
+// whose key is revoked or expires midway still isn't put down to the owner.
+func withKeyID(r *http.Request, id string) *http.Request {
+	if id == "" {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), keyIDContextKey{}, id))
+}
+
+// requestKeyID returns the ID of the delegated key r was authenticated
+// with, or "" for the owner and temporary curl credentials.
+func requestKeyID(r *http.Request) string {
+	id, _ := r.Context().Value(keyIDContextKey{}).(string)
+	return id
+}
+
+// countKeyUpload adds one stored file to a key's totals. It does nothing
+// when the key was revoked in the meantime.
+func (s *Server) countKeyUpload(id string, size int64) {
+	if id == "" {
+		return
+	}
+	s.apiKeys.updateDeferred(id, func(k *APIKeyRecord) {
+		k.Uploads++
+		k.BytesUploaded += size
+	})
 }
 
 func (s *Server) apiKeysHandler(w http.ResponseWriter, r *http.Request) {

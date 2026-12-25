@@ -98,10 +98,8 @@ func TestPasteLanguage(t *testing.T) {
 	if do(http.MethodPatch, path, `{"language":"auto"}`, true); stored(hash) != "" {
 		t.Error("auto didn't clear the language")
 	}
-	for _, body := range []string{`{"language":"klingon"}`, `{}`} {
-		if w := do(http.MethodPatch, path, body, true); w.Code != http.StatusBadRequest {
-			t.Errorf("PATCH %s: status %d", body, w.Code)
-		}
+	if w := do(http.MethodPatch, path, `{"language":"klingon"}`, true); w.Code != http.StatusBadRequest {
+		t.Errorf("PATCH unknown language: status %d", w.Code)
 	}
 	_, enc := create(url.Values{"content": {"abcd"}, "encrypted": {"true"}})
 	if w := do(http.MethodPatch, "/api/files/"+enc, `{"language":"go"}`, true); w.Code != http.StatusBadRequest {

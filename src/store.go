@@ -200,7 +200,8 @@ func (s *store[T]) flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.flushTimer = nil
-	if !s.dirty {
+	// A timer that fired while close held the lock must not write after it.
+	if s.closed || !s.dirty {
 		return
 	}
 	if err := s.saveLocked(); err != nil {
@@ -346,6 +347,8 @@ func (s *store[T]) stopTimerLocked(key string) {
 func (s *store[T]) expire(key string) {
 	s.mu.Lock()
 	rec, ok := s.items[key]
+	// close stops pending timers, but one that already fired may be waiting
+	// on the lock; once closed, the store makes no more changes.
 	if s.closed || !ok || !expired(rec, time.Now()) {
 		s.mu.Unlock()
 		return

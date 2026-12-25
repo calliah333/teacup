@@ -52,7 +52,7 @@ failregex = auth failure: remote=<HOST> forwarded=
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `USERNAME`, `PASSWORD` | required | Login and HTTP Basic Auth credentials |
-| `API_KEY` | unset (disabled) | Key accepted in the `x-api-key` header on every authenticated endpoint |
+| `API_KEY` | unset (disabled) | Owner key accepted in the `x-api-key` header on every authenticated endpoint. Prefer [delegated API keys](#api-keys) for apps |
 | `PORT` | `8080` | Listen port |
 | `MAX_FILE_SIZE_MB` | `100` | Maximum size of one file |
 | `MAX_FILES_PER_REQUEST` | `20` | Maximum files in one upload request |
@@ -130,6 +130,29 @@ Files without a limit count their views too: every `GET` of the file or its `/p/
 
 Every upload response includes a `deletion_url` (`/d/<id>?token=…`). Opening it shows a confirmation page, and confirming deletes the file without logging in. Files uploaded before this feature don't have one.
 
+## API keys
+
+The web UI's **API keys** tab creates keys for apps (ShareX, Raycast, scripts) so they don't need your password. Each key has a name, an access level and an optional expiry, and can be revoked on its own. The key is shown once when it's created; teacup stores only its SHA-256, plus when it was last used. Keys live in `apikeys.json` in `UPLOAD_DIR`.
+
+Send a key in the `x-api-key` header, like `API_KEY`:
+
+| Access | Allows |
+| --- | --- |
+| `upload` | `/upload`, `/paste`, `/shorten` and the chibisafe `/api/upload` |
+| `full` | also listing, changing and deleting files and links, and `/api/stats` |
+
+No delegated key can manage keys or mint curl credentials; that takes a login, Basic Auth or `API_KEY`. Credentials that are valid but don't allow a request get `403`.
+
+The same endpoints, for the owner:
+
+```sh
+curl -u username:password -d '{"name": "Raycast", "scope": "upload", "ttl_seconds": 2592000}' https://your-host/api/keys
+curl -u username:password https://your-host/api/keys
+curl -u username:password -X DELETE https://your-host/api/keys/<id>
+```
+
+`scope` defaults to `upload` and keys never expire without `ttl_seconds`. The create response holds the `token`; the list never does.
+
 ## Changing expiry
 
 `PATCH /api/files/<id>` changes when a file expires, counted from now:
@@ -168,7 +191,7 @@ Each link counts its clicks: `GET`s of `/s/<code>`, except the owner's.
 
 ## chibisafe-compatible uploads
 
-`POST /api/upload` accepts [chibisafe](https://github.com/chibisafe/chibisafe) upload requests, so ShareX configs, browser extensions and scripts made for chibisafe work when pointed at teacup. Set `API_KEY` and send it as `x-api-key`:
+`POST /api/upload` accepts [chibisafe](https://github.com/chibisafe/chibisafe) upload requests, so ShareX configs, browser extensions and scripts made for chibisafe work when pointed at teacup. Create an [API key](#api-keys) (or set `API_KEY`) and send it as `x-api-key`:
 
 ```sh
 curl -H 'x-api-key: your-api-key' -F 'file[]=@./shot.png' https://your-host/api/upload

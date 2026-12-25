@@ -388,6 +388,13 @@
                 >
                     Short URLs
                 </button>
+                <button 
+                    id="keysTab" 
+                    class="px-4 py-2 text-sm font-medium border-b-2 border-transparent text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
+                    data-tab="keys"
+                >
+                    API keys
+                </button>
             </div>
 
             <!-- Files Tab Content -->
@@ -462,6 +469,66 @@
                     </div>
                     <div id="urlsList" class="divide-y divide-border">
                         <div class="px-4 py-8 text-center text-muted-foreground text-sm">Loading URLs...</div>
+                    </div>
+                </div>
+            </div>
+            <!-- API Keys Tab Content -->
+            <div id="keysTabContent" class="space-y-4 hidden">
+                <p class="text-sm text-muted-foreground">
+                    Give apps like ShareX or Raycast their own key instead of your password. Send it in the <span class="font-mono">x-api-key</span> header. <strong class="font-medium text-foreground">Upload</strong> keys can upload files, create pastes and shorten links; <strong class="font-medium text-foreground">Full</strong> keys can also list, change and delete what's stored. No key can create other keys. Revoking one stops it immediately.
+                </p>
+                <form id="keyForm" class="flex flex-wrap items-end gap-3">
+                    <div class="flex-1 min-w-[12rem]">
+                        <label for="keyName" class="block text-sm font-medium mb-1">Name</label>
+                        <input id="keyName" type="text" required maxlength="64" placeholder="e.g. Raycast on laptop" class="w-full px-3 py-1.5 border border-input rounded-md bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring">
+                    </div>
+                    <div>
+                        <label for="keyScope" class="block text-sm font-medium mb-1">Access</label>
+                        <select id="keyScope" class="px-3 py-1.5 border border-input rounded-md bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring">
+                            <option value="upload" selected>Upload</option>
+                            <option value="full">Full</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="keyTtl" class="block text-sm font-medium mb-1">Expires</label>
+                        <select id="keyTtl" class="px-3 py-1.5 border border-input rounded-md bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring">
+                            <option value="" selected>Never</option>
+                            <option value="86400">1 day</option>
+                            <option value="604800">7 days</option>
+                            <option value="2592000">30 days</option>
+                            <option value="7776000">90 days</option>
+                            <option value="31536000">1 year</option>
+                        </select>
+                    </div>
+                    <button type="submit" id="keyCreateBtn" class="bg-primary text-primary-foreground hover:bg-primary/90 font-medium py-1.5 px-4 rounded-md text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed">Create key</button>
+                </form>
+                <div id="keyError" role="alert" class="hidden bg-destructive/10 border-destructive/50 text-destructive rounded-lg border px-3 py-2 text-sm"></div>
+                <div id="keyReveal" class="hidden rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 p-4 space-y-2">
+                    <div class="flex items-center justify-between gap-3">
+                        <p class="text-sm font-medium">New key for <span id="keyRevealName"></span></p>
+                        <button type="button" id="keyRevealClose" class="text-xs text-muted-foreground hover:text-foreground">Done</button>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <code id="keyRevealToken" class="flex-1 min-w-0 break-all text-xs font-mono bg-background border border-border rounded-md px-3 py-2"></code>
+                        <span id="keyRevealCopy"></span>
+                    </div>
+                    <p class="text-xs text-muted-foreground">Copy it now: it isn't stored and won't be shown again.</p>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <p class="text-sm text-muted-foreground">Total keys: <span id="keysCount">0</span></p>
+                    <button id="refreshKeysBtn" class="bg-secondary text-secondary-foreground hover:bg-secondary/80 font-medium py-1 px-3 rounded-md text-sm transition-colors">Refresh</button>
+                </div>
+                <div class="border border-border rounded-lg overflow-hidden">
+                    <div class="bg-secondary/50 px-4 py-3 text-sm font-semibold grid grid-cols-12 gap-2 sm:gap-4">
+                        <div class="col-span-5 sm:col-span-3">Name</div>
+                        <div class="col-span-3 sm:col-span-2">Access</div>
+                        <div class="hidden sm:block col-span-2">Created</div>
+                        <div class="hidden sm:block col-span-2">Last used</div>
+                        <div class="col-span-3 sm:col-span-2">Expires</div>
+                        <div class="col-span-1 text-right"></div>
+                    </div>
+                    <div id="keysList" class="divide-y divide-border">
+                        <div class="px-4 py-8 text-center text-muted-foreground text-sm">Loading keys...</div>
                     </div>
                 </div>
             </div>
@@ -639,6 +706,8 @@
         const urlsTab = document.getElementById('urlsTab');
         const filesTabContent = document.getElementById('filesTabContent');
         const urlsTabContent = document.getElementById('urlsTabContent');
+        const keysTab = document.getElementById('keysTab');
+        const keysTabContent = document.getElementById('keysTabContent');
         const filesList = document.getElementById('filesList');
         const urlsList = document.getElementById('urlsList');
         const filesCount = document.getElementById('filesCount');
@@ -1037,6 +1106,7 @@
                 // Load admin data when authenticated
                 loadFiles();
                 loadURLs();
+                loadKeys();
                 refreshCurlCredentials();
             } else {
                 loginCard.classList.remove('hidden');
@@ -1047,6 +1117,7 @@
                 logoutBtn.classList.add('hidden');
                 results.innerHTML = '';
                 shortenResult.innerHTML = '';
+                hideKeyReveal();
             }
         }
 
@@ -2619,24 +2690,145 @@
             if (!qrModal.classList.contains('hidden')) closeQrModal();
         });
 
-        // Admin tab switching
-        filesTab.addEventListener('click', () => {
-            filesTabContent.classList.remove('hidden');
-            urlsTabContent.classList.add('hidden');
-            filesTab.classList.remove('border-transparent', 'text-muted-foreground', 'hover:text-foreground');
-            filesTab.classList.add('border-primary', 'text-primary');
-            urlsTab.classList.remove('border-primary', 'text-primary');
-            urlsTab.classList.add('border-transparent', 'text-muted-foreground', 'hover:text-foreground');
+        // Delegated API keys
+        const keyForm = document.getElementById('keyForm');
+        const keyNameInput = document.getElementById('keyName');
+        const keyScopeSelect = document.getElementById('keyScope');
+        const keyTtlSelect = document.getElementById('keyTtl');
+        const keyCreateBtn = document.getElementById('keyCreateBtn');
+        const keyError = document.getElementById('keyError');
+        const keyReveal = document.getElementById('keyReveal');
+        const keysList = document.getElementById('keysList');
+        const keysCount = document.getElementById('keysCount');
+
+        function showKeyError(message) {
+            keyError.textContent = message;
+            keyError.classList.toggle('hidden', !message);
+        }
+
+        function hideKeyReveal() {
+            keyReveal.classList.add('hidden');
+            document.getElementById('keyRevealToken').textContent = '';
+            document.getElementById('keyRevealCopy').innerHTML = '';
+        }
+
+        async function loadKeys() {
+            try {
+                const response = await fetch('/api/keys');
+                if (response.status === 401) {
+                    isAuthenticated = false;
+                    updateUI();
+                    return;
+                }
+                const data = await response.json();
+                if (!data.success) throw new Error(data.error || 'Failed to load keys');
+                renderKeys(data.keys || []);
+            } catch (err) {
+                console.error('Error loading keys:', err);
+                keysList.innerHTML = `<div class="px-4 py-8 text-center text-destructive text-sm">Error loading keys</div>`;
+            }
+        }
+
+        function renderKeys(keys) {
+            keysCount.textContent = keys.length;
+            if (keys.length === 0) {
+                keysList.innerHTML = `<div class="px-4 py-8 text-center text-muted-foreground text-sm">No API keys yet</div>`;
+                return;
+            }
+            const now = Date.now();
+            keysList.innerHTML = keys.map(key => {
+                const remaining = key.expires_at ? Math.max(0, Math.round((new Date(key.expires_at) - now) / 1000)) : null;
+                return `
+                    <div class="px-4 py-2.5 grid grid-cols-12 gap-2 sm:gap-4 items-center hover:bg-accent/50 transition-colors">
+                        <div class="col-span-5 sm:col-span-3 text-sm min-w-0">
+                            <div class="truncate" title="${escapeHtml(key.name)}">${escapeHtml(key.name)}</div>
+                            <div class="text-xs text-muted-foreground font-mono truncate">${escapeHtml(key.prefix)}_…</div>
+                        </div>
+                        <div class="col-span-3 sm:col-span-2 text-sm">
+                            ${key.scope === 'full' ? badge('Full', BADGE.rose) : badge('Upload', BADGE.emerald)}
+                        </div>
+                        <div class="hidden sm:block col-span-2 text-sm text-muted-foreground">${formatDate(key.created_time)}</div>
+                        <div class="hidden sm:block col-span-2 text-sm text-muted-foreground">${key.last_used ? formatDate(key.last_used) : 'Never'}</div>
+                        <div class="col-span-3 sm:col-span-2 text-sm">${remaining === null ? badge('Never', BADGE.slate) : expiryBadge(remaining, 'Never')}</div>
+                        <div class="col-span-1 flex justify-end">
+                            <button type="button" data-revoke-key="${escapeHtml(key.id)}" data-key-name="${escapeHtml(key.name)}" class="${DELETE_BUTTON}" title="Revoke" aria-label="Revoke ${escapeHtml(key.name)}">${TRASH_ICON}</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        keyForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            showKeyError('');
+            keyCreateBtn.disabled = true;
+            try {
+                const body = { name: keyNameInput.value.trim(), scope: keyScopeSelect.value };
+                if (keyTtlSelect.value) body.ttl_seconds = Number(keyTtlSelect.value);
+                const response = await fetch('/api/keys', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    showKeyError(data.error || `Failed to create key (HTTP ${response.status})`);
+                    return;
+                }
+                document.getElementById('keyRevealName').textContent = data.key.name;
+                document.getElementById('keyRevealToken').textContent = data.token;
+                document.getElementById('keyRevealCopy').innerHTML = copyButton(data.token, 'Copy key');
+                keyReveal.classList.remove('hidden');
+                keyForm.reset();
+                loadKeys();
+            } catch (err) {
+                console.error('Error creating key:', err);
+                showKeyError('Failed to create key');
+            } finally {
+                keyCreateBtn.disabled = false;
+            }
         });
 
-        urlsTab.addEventListener('click', () => {
-            filesTabContent.classList.add('hidden');
-            urlsTabContent.classList.remove('hidden');
-            filesTab.classList.remove('border-primary', 'text-primary');
-            filesTab.classList.add('border-transparent', 'text-muted-foreground', 'hover:text-foreground');
-            urlsTab.classList.remove('border-transparent', 'text-muted-foreground', 'hover:text-foreground');
-            urlsTab.classList.add('border-primary', 'text-primary');
+        document.getElementById('keyRevealClose').addEventListener('click', hideKeyReveal);
+        document.getElementById('refreshKeysBtn').addEventListener('click', loadKeys);
+
+        keysList.addEventListener('click', async (e) => {
+            const btn = e.target.closest('[data-revoke-key]');
+            if (!btn) return;
+            if (!confirm(`Revoke the key "${btn.dataset.keyName}"? Apps using it will stop working.`)) return;
+            btn.disabled = true;
+            try {
+                const response = await fetch('/api/keys/' + encodeURIComponent(btn.dataset.revokeKey), { method: 'DELETE' });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    showKeyError(data.error || 'Failed to revoke key');
+                    btn.disabled = false;
+                    return;
+                }
+                loadKeys();
+            } catch (err) {
+                console.error('Error revoking key:', err);
+                showKeyError('Failed to revoke key');
+                btn.disabled = false;
+            }
         });
+
+        // Admin tab switching
+        const adminTabs = [[filesTab, filesTabContent], [urlsTab, urlsTabContent], [keysTab, keysTabContent]];
+        for (const [tab, content] of adminTabs) {
+            tab.addEventListener('click', () => {
+                for (const [other, otherContent] of adminTabs) {
+                    const active = other === tab;
+                    otherContent.classList.toggle('hidden', !active);
+                    other.classList.toggle('border-primary', active);
+                    other.classList.toggle('text-primary', active);
+                    other.classList.toggle('border-transparent', !active);
+                    other.classList.toggle('text-muted-foreground', !active);
+                    other.classList.toggle('hover:text-foreground', !active);
+                }
+                if (tab === keysTab) loadKeys();
+            });
+        }
 
         refreshFilesBtn.addEventListener('click', loadFiles);
         refreshUrlsBtn.addEventListener('click', loadURLs);

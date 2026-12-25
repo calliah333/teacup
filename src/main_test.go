@@ -175,7 +175,7 @@ func TestBasicAuth(t *testing.T) {
 		req.SetBasicAuth(temp.Username, temp.Password)
 		rec := httptest.NewRecorder()
 		s.routes().ServeHTTP(rec, req)
-		if rec.Code != http.StatusUnauthorized {
+		if rec.Code != http.StatusForbidden {
 			t.Errorf("temporary credentials on %s: status %d", target.path, rec.Code)
 		}
 	}

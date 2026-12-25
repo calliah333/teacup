@@ -171,39 +171,81 @@ func (s *Server) getSessionToken(r *http.Request) string {
 	return cookie.Value
 }
 
-// authorized reports whether r carries a session cookie, HTTP Basic Auth
-// credentials or the configured API key. Temporary curl credentials are
-// not accepted here; see requireUploadAuth.
-func (s *Server) authorized(r *http.Request) bool {
+// access is what a request may do, from least to most.
+type access int
+
+const (
+	accessNone access = iota
+	// accessTemp: temporary curl credentials, limited to /upload and
+	// /paste so a leaked one can't list, delete or mint more.
+	accessTemp
+	// accessUpload: a delegated key with the "upload" scope; also short
+	// links and the chibisafe endpoint.
+	accessUpload
+	// accessFull: a delegated key with the "full" scope; also listing,
+	// changing and deleting files and links.
+	accessFull
+	// accessOwner: a session, HTTP Basic Auth or API_KEY; also managing
+	// delegated keys and minting curl credentials.
+	accessOwner
+)
+
+// access reports what r's credentials allow. Failed Basic Auth or API key
+// attempts are logged for fail2ban.
+func (s *Server) access(r *http.Request) access {
 	if s.isValidSession(s.getSessionToken(r)) || s.validBasicAuth(r) || s.validAPIKey(r) {
-		return true
+		return accessOwner
+	}
+	if token := r.Header.Get("X-Api-Key"); token != "" {
+		if rec, ok := s.lookupAPIKey(token); ok {
+			return rec.Scope.access()
+		}
+	}
+	if s.validTempAuth(r) {
+		return accessTemp
 	}
 	s.logPresentedCredentialFailure(r)
-	return false
+	return accessNone
+}
+
+// authorized reports whether r may read and manage stored files and links:
+// the owner or a full-scope delegated key.
+func (s *Server) authorized(r *http.Request) bool {
+	return s.access(r) >= accessFull
 }
 
 func (s *Server) requireAuth(fn http.HandlerFunc) http.HandlerFunc {
-	return s.requireAuthWith(s.authorized, fn)
+	return s.requireAccess(accessFull, fn)
 }
 
-// requireUploadAuth also accepts temporary curl credentials, which are
-// limited to uploading so a leaked one can't list, delete or mint more.
+// requireUploadAuth also accepts temporary curl credentials and
+// upload-scope keys.
 func (s *Server) requireUploadAuth(fn http.HandlerFunc) http.HandlerFunc {
-	return s.requireAuthWith(func(r *http.Request) bool {
-		return s.validTempAuth(r) || s.authorized(r)
-	}, fn)
+	return s.requireAccess(accessTemp, fn)
 }
 
-func (s *Server) requireAuthWith(ok func(*http.Request) bool, fn http.HandlerFunc) http.HandlerFunc {
+func (s *Server) requireOwner(fn http.HandlerFunc) http.HandlerFunc {
+	return s.requireAccess(accessOwner, fn)
+}
+
+// requireAccess answers 401 without valid credentials and 403 when they
+// don't allow enough.
+func (s *Server) requireAccess(need access, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !ok(r) {
+		switch got := s.access(r); {
+		case got == accessNone:
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"success": false,
 				"error":   "Authentication required",
 			})
-			return
+		case got < need:
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"success": false,
+				"error":   "These credentials don't allow this",
+			})
+		default:
+			fn(w, r)
 		}
-		fn(w, r)
 	}
 }
 

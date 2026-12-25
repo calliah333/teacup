@@ -392,8 +392,12 @@ func (s *Server) chibisafeUploadHandler(w http.ResponseWriter, r *http.Request) 
 		fail(http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if !s.authorized(r) {
+	switch got := s.access(r); {
+	case got == accessNone:
 		fail(http.StatusUnauthorized, "Invalid authorization")
+		return
+	case got < accessUpload:
+		fail(http.StatusForbidden, "These credentials don't allow this")
 		return
 	}
 	if r.Header.Get("chibi-uuid") != "" || r.Header.Get("chibi-chunk-number") != "" || r.Header.Get("chibi-chunks-total") != "" {

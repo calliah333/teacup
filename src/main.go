@@ -66,6 +66,7 @@ type Server struct {
 	cfg        Config
 	files      *store[FileRecord]
 	urls       *store[URLRecord]
+	apiKeys    *store[APIKeyRecord]
 	sessions   map[string]time.Time
 	sessionsMu sync.RWMutex
 	tempAuth   map[string]tempCredential
@@ -105,6 +106,14 @@ func NewServer(uploadDir string, cfg Config) (*Server, error) {
 		s.files.close()
 		return nil, fmt.Errorf("failed to load URLs: %w", err)
 	}
+	s.apiKeys, err = openStore(filepath.Join(uploadDir, "apikeys.json"), nil, func(k APIKeyRecord) {
+		log.Printf("Expired API key %q (%s)", k.Name, k.ID)
+	})
+	if err != nil {
+		s.files.close()
+		s.urls.close()
+		return nil, fmt.Errorf("failed to load API keys: %w", err)
+	}
 
 	go s.cleanupSessions()
 	return s, nil
@@ -119,6 +128,9 @@ func (s *Server) Close() {
 		}
 		if s.urls != nil {
 			s.urls.close()
+		}
+		if s.apiKeys != nil {
+			s.apiKeys.close()
 		}
 	})
 }
@@ -263,8 +275,10 @@ func (s *Server) routes() *http.ServeMux {
 	// works; an empty name means the default.
 	mux.HandleFunc("/paste/{filename...}", s.requireUploadAuth(s.pasteHandler))
 	mux.HandleFunc("/api/upload", s.chibisafeUploadHandler)
-	mux.HandleFunc("/api/curl-credentials", s.requireAuth(s.curlCredentialsHandler))
-	mux.HandleFunc("/shorten", s.requireAuth(s.shortenHandler))
+	mux.HandleFunc("/api/curl-credentials", s.requireOwner(s.curlCredentialsHandler))
+	mux.HandleFunc("/api/keys", s.requireOwner(s.apiKeysHandler))
+	mux.HandleFunc("/api/keys/{id}", s.requireOwner(s.apiKeyHandler))
+	mux.HandleFunc("/shorten", s.requireAccess(accessUpload, s.shortenHandler))
 	mux.HandleFunc("/login", s.loginHandler)
 	mux.HandleFunc("/logout", s.logoutHandler)
 	mux.HandleFunc("/check-auth", s.checkAuthHandler)

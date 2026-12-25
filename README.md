@@ -61,8 +61,10 @@ failregex = auth failure: remote=<HOST> forwarded=
 | `ALLOW_PERMANENT` | `true` | Whether uploads may be marked permanent |
 | `HASH_LENGTH` | `13` | Characters in generated file IDs (4–64, lowercase base32). Existing files keep their IDs |
 | `MAX_STORAGE_MB` | unset (no cap) | Total size of all stored files. Uploads and pastes that would exceed it fail with `507` |
+| `WEBHOOK_URL` | unset (disabled) | `http` or `https` URL that receives a [webhook](#webhook) when a view-limited file is opened |
+| `WEBHOOK_SECRET` | unset (unsigned) | Key for the webhook's HMAC-SHA256 signature |
 
-`UPLOAD_DIR` (default `./uploads`) is read from the process environment, not `.env`. It holds the uploads plus `files.json` and `urls.json`.
+`UPLOAD_DIR` (default `./uploads`) is read from the process environment, not `.env`. It holds the uploads plus `files.json`, `urls.json`, `apikeys.json` and `bundles.json`.
 
 ## Upload with curl
 
@@ -126,6 +128,47 @@ Uploads and pastes sent with `max_views=N` (1–1000) are deleted once they have
 
 Files without a limit count their views too: every `GET` of the file or its `/p/` page, except the owner's (requests with the session cookie, Basic Auth or the API key, so previews from the web UI don't count) and range requests that don't start at byte 0 (the later chunks of one video or download). Encrypted pastes count the viewer's fetch of the ciphertext, not the page load.
 
+## Webhook
+
+With `WEBHOOK_URL` set, teacup sends a `POST` there each time a file or paste with a view limit is opened (not when its confirmation page is loaded):
+
+```json
+{"event": "file.viewed", "hash": "…", "filename": "plan.pdf", "paste": false, "encrypted": false, "views": 1, "max_views": 1, "views_left": 0, "deleted": true, "time": "2026-12-25T10:00:00Z"}
+```
+
+`deleted` is `true` when that was the last view. With `WEBHOOK_SECRET` set, the `X-Teacup-Signature` header holds `sha256=` followed by the hex HMAC-SHA256 of the request body. Compute it over the raw body and compare in constant time:
+
+```python
+expected = "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
+ok = hmac.compare_digest(expected, request.headers["X-Teacup-Signature"])
+```
+
+Events are sent in the background and never delay the download. Answer with a `2xx` within 5 seconds. Network errors, `408`, `429` and `5xx` are retried up to three times (after 1, 3 and 10 seconds), so an event can arrive twice; other answers, including redirects, are not. Up to 256 events wait in memory. Beyond that, or when a shutdown takes longer than 3 seconds to send what is left, events are dropped and the drop is logged. A user name and password in the URL are sent as Basic Auth; only the URL's scheme and host are ever logged.
+
+## Bundles
+
+A bundle puts several files behind one link. `POST /api/bundles` takes the hashes of 1–200 stored files and an optional title (up to 100 characters):
+
+```sh
+curl -u username:password -d '{"hashes": ["…", "…"], "title": "Trip"}' https://your-host/api/bundles
+```
+
+```json
+{"success": true, "bundle": {"id": "…", "title": "Trip", "url": "https://your-host/b/…", "file_count": 2}}
+```
+
+`/b/<id>` is a public gallery that links to each file. Opening it and loading its thumbnails uses no views. **Download all** (`/b/<id>/zip`) streams the files as a zip and counts one view of each, unless the owner downloads it. Files with a view limit and encrypted files are left out of the zip and have to be opened individually.
+
+Files in a bundle keep their own expiry and view limit and leave the bundle when they are gone; the bundle disappears with its last file. Encrypted pastes can't be bundled, because their key is only in their own link.
+
+`GET /api/bundles` lists bundles, and `DELETE /api/bundles/<id>` removes the link but not the files:
+
+```json
+{"success": true, "bundles": [{"id": "…", "title": "Trip", "url": "/b/…", "created_time": "…", "file_count": 2, "size": 52428}]}
+```
+
+An `upload` [API key](#api-keys) can bundle only files uploaded with that same key, and can't list or delete bundles.
+
 ## Deletion URLs
 
 Every upload response includes a `deletion_url` (`/d/<id>?token=…`). Opening it shows a confirmation page, and confirming deletes the file without logging in. Files uploaded before this feature don't have one.
@@ -138,8 +181,8 @@ Send a key in the `x-api-key` header, like `API_KEY`:
 
 | Access | Allows |
 | --- | --- |
-| `upload` | `/upload`, `/paste`, `/shorten` and the chibisafe `/api/upload` |
-| `full` | also listing, changing and deleting files and links, and `/api/stats` |
+| `upload` | `/upload`, `/paste`, `/shorten`, the chibisafe `/api/upload`, and [bundling](#bundles) the key's own uploads |
+| `full` | also listing, changing and deleting files, links and bundles, and `/api/stats` |
 
 No delegated key can manage keys or mint curl credentials; that takes a login, Basic Auth or `API_KEY`. Credentials that are valid but don't allow a request get `403`.
 
@@ -152,6 +195,12 @@ curl -u username:password -X DELETE https://your-host/api/keys/<id>
 ```
 
 `scope` defaults to `upload` and keys never expire without `ttl_seconds`. The create response holds the `token`; the list never does.
+
+### Key activity
+
+Files, pastes and short links made with a delegated key carry its ID as `key_id` in `/api/files` and `/api/urls`. The field is left out for the owner's and those made with temporary curl credentials. It stays after the key is revoked.
+
+`/api/keys` shows each key's `last_used` time, `uploads` (files and pastes stored so far) and `bytes_uploaded`. The totals include files that have since expired or been deleted, and start at zero for keys made before this feature.
 
 ## Changing expiry
 
@@ -179,7 +228,7 @@ Each link counts its clicks: `GET`s of `/s/<code>`, except the owner's.
 {"success": true, "urls": [{"short_code": "…", "original_url": "https://…", "created_time": "…", "expires_at": "…", "clicks": 5}]}
 ```
 
-`max_views` is `0` for files without a view limit; `expires_at` is left out for links that never expire.
+`max_views` is `0` for files without a view limit; `expires_at` is left out for links that never expire. Entries made with an [API key](#key-activity) also have a `key_id`.
 
 `GET /api/stats` summarises storage:
 

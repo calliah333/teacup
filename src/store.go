@@ -26,13 +26,15 @@ const storeFlushDelay = 2 * time.Second
 
 // store keeps records in memory for lookups and persists them as a JSON
 // array on every change. Each record with an expiry has a timer that
-// removes it and then calls onExpire.
+// removes it and then calls onExpire. onRemove runs after any removal:
+// take, updateOrRemove or expiry. Both callbacks run without the store lock.
 type store[T record] struct {
 	mu         sync.RWMutex
 	path       string
 	items      map[string]T
 	timers     map[string]*time.Timer
 	onExpire   func(T)
+	onRemove   func(T)
 	dirty      bool
 	flushTimer *time.Timer
 	closed     bool
@@ -42,12 +44,13 @@ type store[T record] struct {
 // loaded record in place and returns false to drop it; any change is saved.
 // Timers start afterwards, so records that expired while the server was
 // down are removed right away.
-func openStore[T record](path string, prepare func(*T) (keep, changed bool), onExpire func(T)) (*store[T], error) {
+func openStore[T record](path string, prepare func(*T) (keep, changed bool), onExpire, onRemove func(T)) (*store[T], error) {
 	s := &store[T]{
 		path:     path,
 		items:    make(map[string]T),
 		timers:   make(map[string]*time.Timer),
 		onExpire: onExpire,
+		onRemove: onRemove,
 	}
 	var loaded []T
 	data, err := os.ReadFile(path)
@@ -128,11 +131,17 @@ func (s *store[T]) add(rec T) error {
 
 // take removes and returns the record for key. Expired records are taken
 // too, so callers can clean up after them.
-func (s *store[T]) take(key string) (T, bool, error) {
+func (s *store[T]) take(key string) (rec T, found bool, err error) {
+	// Deferred before the unlock, so it runs after it.
+	defer func() {
+		if found && s.onRemove != nil {
+			s.onRemove(rec)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, ok := s.items[key]
-	if !ok {
+	rec, found = s.items[key]
+	if !found {
 		return rec, false, nil
 	}
 	delete(s.items, key)
@@ -228,6 +237,12 @@ func (s *store[T]) close() {
 // one lock, so concurrent callers each see the others' changes. It returns
 // the record as fn left it.
 func (s *store[T]) updateOrRemove(key string, fn func(*T) (remove bool)) (rec T, found, removed bool, err error) {
+	// Deferred before the unlock, so it runs after it.
+	defer func() {
+		if removed && s.onRemove != nil {
+			s.onRemove(rec)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old, ok := s.items[key]
@@ -348,5 +363,8 @@ func (s *store[T]) expire(key string) {
 	}
 	if s.onExpire != nil {
 		s.onExpire(rec)
+	}
+	if s.onRemove != nil {
+		s.onRemove(rec)
 	}
 }

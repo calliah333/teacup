@@ -45,6 +45,9 @@ type FileRecord struct {
 	// DeleteTokenHash is the hex SHA-256 of the token in the deletion URL.
 	// Files uploaded before deletion URLs existed have none.
 	DeleteTokenHash string `json:"delete_token_sha256,omitempty"`
+	// KeyID is the delegated API key that uploaded the file, which may have
+	// been revoked since. Empty for the owner.
+	KeyID string `json:"key_id,omitempty"`
 }
 
 func (f FileRecord) key() string        { return f.Hash }
@@ -279,12 +282,14 @@ func (s *Server) storeFile(r *http.Request, filename string, size int64, src io.
 		Paste:           opts.paste,
 		Encrypted:       opts.encrypted,
 		DeleteTokenHash: tokenHash(token),
+		KeyID:           requestKeyID(r),
 	}
 	if err := s.files.add(rec); err != nil {
 		os.Remove(filePath)
 		log.Printf("Error storing file info: %v", err)
 		return fail(http.StatusInternalServerError, "Failed to store file")
 	}
+	s.countKeyUpload(rec.KeyID, size)
 	log.Printf("Uploaded file. Written to:  %v", filePath)
 	return uploadedFile{
 		Hash:        hash,
@@ -392,7 +397,8 @@ func (s *Server) chibisafeUploadHandler(w http.ResponseWriter, r *http.Request) 
 		fail(http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	switch got := s.access(r); {
+	got, keyID := s.identify(r)
+	switch {
 	case got == accessNone:
 		fail(http.StatusUnauthorized, "Invalid authorization")
 		return
@@ -400,6 +406,7 @@ func (s *Server) chibisafeUploadHandler(w http.ResponseWriter, r *http.Request) 
 		fail(http.StatusForbidden, "These credentials don't allow this")
 		return
 	}
+	r = withKeyID(r, keyID)
 	if r.Header.Get("chibi-uuid") != "" || r.Header.Get("chibi-chunk-number") != "" || r.Header.Get("chibi-chunks-total") != "" {
 		fail(http.StatusBadRequest, "Chunked uploads are not supported")
 		return
@@ -570,6 +577,7 @@ func (s *Server) serveLimited(w http.ResponseWriter, r *http.Request, rec FileRe
 		defer s.removeFile(claimed)
 		log.Printf("Deleted %s after its last view: %s (%s)", what, rec.Filename, rec.Hash)
 	}
+	s.webhook.fileViewed(claimed, last)
 	serve(f, info, claimed.viewsLeft())
 }
 
@@ -657,6 +665,7 @@ type fileInfo struct {
 	Encrypted    bool      `json:"encrypted"`
 	URL          string    `json:"url"`
 	ViewURL      string    `json:"view_url"`
+	KeyID        string    `json:"key_id,omitempty"` // uploading API key
 }
 
 func newFileInfo(rec FileRecord, now time.Time) fileInfo {
@@ -673,6 +682,7 @@ func newFileInfo(rec FileRecord, now time.Time) fileInfo {
 		Paste:      rec.Paste,
 		Encrypted:  rec.Encrypted,
 		URL:        "/" + rec.Hash + rec.ext(),
+		KeyID:      rec.KeyID,
 	}
 	info.ViewURL = info.URL
 	if rec.Paste {

@@ -1,0 +1,12 @@
+{
+  "name": "teacup-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Browser smoke tests for teacup, driven with playwright-core and the system Chrome",
+  "scripts": {
+    "test": "node --test --test-reporter=spec"
+  },
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

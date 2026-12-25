@@ -157,10 +157,7 @@ globalThis.TeacupMarkdown = (() => {
                     source += next.trim() + (next.endsWith('  ') ? '\n\n' : '\n');
                 }
                 source = source.trimEnd();
-                if (tag === 'p' && tight) {
-                    const span = later(el('span'), source);
-                    parent.append(span);
-                } else parent.append(later(el(tag), source));
+                parent.append(later(el(tag === 'p' && tight ? 'span' : tag), source));
             }
         };
 
@@ -403,7 +400,9 @@ globalThis.TeacupMarkdown = (() => {
                     label = s.slice(i + 2, full) || text;
                     end = full + 1;
                 }
-                const dest = definitions.size ? definitions.get(normalize(label)) : undefined;
+                // Blank and overlong labels name nothing
+                const name = normalize(label);
+                const dest = name ? definitions.get(name) : undefined;
                 if (dest === undefined) return 0;
                 found = { dest, title: '', end };
             }
@@ -540,7 +539,7 @@ globalThis.TeacupMarkdown = (() => {
                     a.textContent = text;
                     parent.append(a);
                 } else buffer += text;
-                i += Math.max(end, 1);
+                i += end;
             } else {
                 buffer += c;
                 i++;

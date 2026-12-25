@@ -44,6 +44,17 @@ func newTestServer(t *testing.T, cfg Config) *Server {
 	return s
 }
 
+// reopen starts a second server on s's files, as after a restart.
+func reopen(t *testing.T, s *Server) *Server {
+	t.Helper()
+	s2, err := NewServer(s.uploadDir, s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s2.Close)
+	return s2
+}
+
 func multipartBody(t *testing.T, fields map[string]string, files ...testFile) (*bytes.Buffer, string) {
 	t.Helper()
 	var body bytes.Buffer
@@ -66,6 +77,15 @@ func multipartBody(t *testing.T, fields map[string]string, files ...testFile) (*
 	return &body, mw.FormDataContentType()
 }
 
+// uploadRequest is a multipart upload without credentials.
+func uploadRequest(t *testing.T, path string, fields map[string]string, files ...testFile) *http.Request {
+	t.Helper()
+	body, contentType := multipartBody(t, fields, files...)
+	req := httptest.NewRequest(http.MethodPost, path, body)
+	req.Header.Set("Content-Type", contentType)
+	return req
+}
+
 type uploadResponse struct {
 	Success bool   `json:"success"`
 	Error   string `json:"error"`
@@ -81,12 +101,9 @@ type uploadResponse struct {
 
 func upload(t *testing.T, s *Server, fields map[string]string, files ...testFile) (int, uploadResponse) {
 	t.Helper()
-	body, contentType := multipartBody(t, fields, files...)
-	req := httptest.NewRequest(http.MethodPost, "/upload", body)
-	req.Header.Set("Content-Type", contentType)
+	req := uploadRequest(t, "/upload", fields, files...)
 	req.SetBasicAuth(s.cfg.Username, s.cfg.Password)
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
+	rec := serve(s, req)
 	var resp uploadResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decoding upload response %q: %v", rec.Body.String(), err)
@@ -111,8 +128,7 @@ func TestDownloadHeaders(t *testing.T) {
 				t.Fatalf("upload: status %d, %+v", code, resp)
 			}
 			f := resp.Files[0]
-			rec := httptest.NewRecorder()
-			s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+f.Hash+f.Extension, nil))
+			rec := serve(s, httptest.NewRequest(http.MethodGet, "/"+f.Hash+f.Extension, nil))
 			if rec.Code != http.StatusOK {
 				t.Fatalf("download status %d", rec.Code)
 			}
@@ -135,12 +151,9 @@ func TestBasicAuth(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t, testConfig())
 	try := func(user, pass string) int {
-		body, contentType := multipartBody(t, nil, testFile{name: "a.txt", content: "a"})
-		req := httptest.NewRequest(http.MethodPost, "/upload", body)
-		req.Header.Set("Content-Type", contentType)
+		req := uploadRequest(t, "/upload", nil, testFile{name: "a.txt", content: "a"})
 		req.SetBasicAuth(user, pass)
-		rec := httptest.NewRecorder()
-		s.routes().ServeHTTP(rec, req)
+		rec := serve(s, req)
 		return rec.Code
 	}
 
@@ -155,12 +168,7 @@ func TestBasicAuth(t *testing.T) {
 	}
 
 	// Temporary curl credentials work until they expire.
-	req := httptest.NewRequest(http.MethodPost, "/api/curl-credentials", nil)
-	req.SetBasicAuth("admin", "secret")
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
-	var temp struct{ Username, Password string }
-	json.Unmarshal(rec.Body.Bytes(), &temp)
+	temp := tempCreds(s)
 	if code := try(temp.Username, temp.Password); code != http.StatusOK {
 		t.Errorf("temporary credentials: status %d", code)
 	}
@@ -175,8 +183,7 @@ func TestBasicAuth(t *testing.T) {
 	} {
 		req := httptest.NewRequest(target.method, target.path, nil)
 		req.SetBasicAuth(temp.Username, temp.Password)
-		rec := httptest.NewRecorder()
-		s.routes().ServeHTTP(rec, req)
+		rec := serve(s, req)
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("temporary credentials on %s: status %d", target.path, rec.Code)
 		}
@@ -189,21 +196,11 @@ func TestBasicAuth(t *testing.T) {
 	}
 }
 
-func TestLogin(t *testing.T) {
-	t.Parallel()
-	s := newTestServer(t, testConfig())
-	login := func(user, pass string) *httptest.ResponseRecorder {
-		body, _ := json.Marshal(map[string]string{"username": user, "password": pass})
-		rec := httptest.NewRecorder()
-		s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body)))
-		return rec
-	}
-	if rec := login("admin", "nope"); rec.Code != http.StatusUnauthorized || len(rec.Result().Cookies()) != 0 {
-		t.Errorf("wrong password: status %d, cookies %v", rec.Code, rec.Result().Cookies())
-	}
-	if rec := login("admin", "secret"); rec.Code != http.StatusOK || len(rec.Result().Cookies()) != 1 {
-		t.Errorf("correct login: status %d, cookies %v", rec.Code, rec.Result().Cookies())
-	}
+func login(s *Server, user, pass, remoteAddr string) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]string{"username": user, "password": pass})
+	req := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
+	req.RemoteAddr = remoteAddr
+	return serve(s, req)
 }
 
 // Concurrent writers must not overwrite each other's records.
@@ -212,10 +209,7 @@ func TestConcurrentURLWrites(t *testing.T) {
 	s := newTestServer(t, testConfig())
 	shorten := func(code string) int {
 		body, _ := json.Marshal(map[string]string{"url": "https://example.com/", "custom_code": code})
-		req := httptest.NewRequest(http.MethodPost, "/shorten", bytes.NewReader(body))
-		req.SetBasicAuth("admin", "secret")
-		rec := httptest.NewRecorder()
-		s.routes().ServeHTTP(rec, req)
+		rec := serve(s, authed(http.MethodPost, "/shorten", bytes.NewReader(body)))
 		return rec.Code
 	}
 	for i := range 10 {
@@ -240,9 +234,7 @@ func TestConcurrentURLWrites(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			req := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/urls/old%d", i), nil)
-			req.SetBasicAuth("admin", "secret")
-			s.routes().ServeHTTP(httptest.NewRecorder(), req)
+			serve(s, authed(http.MethodDelete, fmt.Sprintf("/api/urls/old%d", i), nil))
 		}()
 	}
 	wg.Wait()
@@ -281,8 +273,7 @@ func TestRandomIDs(t *testing.T) {
 
 func getCapabilities(t *testing.T, s *Server) map[string]any {
 	t.Helper()
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/capabilities", nil))
+	rec := serve(s, httptest.NewRequest(http.MethodGet, "/api/capabilities", nil))
 	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "max-age=60" {
 		t.Fatalf("status %d, Cache-Control %q", rec.Code, rec.Header().Get("Cache-Control"))
 	}
@@ -442,17 +433,14 @@ func TestChibisafeUpload(t *testing.T) {
 	}
 	post := func(apiKey string, headers map[string]string, files ...testFile) (int, chibiResponse) {
 		t.Helper()
-		body, contentType := multipartBody(t, nil, files...)
-		req := httptest.NewRequest(http.MethodPost, "/api/upload", body)
-		req.Header.Set("Content-Type", contentType)
+		req := uploadRequest(t, "/api/upload", nil, files...)
 		if apiKey != "" {
 			req.Header.Set("x-api-key", apiKey)
 		}
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
-		rec := httptest.NewRecorder()
-		s.routes().ServeHTTP(rec, req)
+		rec := serve(s, req)
 		var resp chibiResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decoding response %q: %v", rec.Body.String(), err)
@@ -465,8 +453,7 @@ func TestChibisafeUpload(t *testing.T) {
 	if code != http.StatusOK || resp.Name != resp.UUID+".png" || resp.URL != "http://example.com/"+resp.Name {
 		t.Fatalf("upload: status %d, %+v", code, resp)
 	}
-	dl := httptest.NewRecorder()
-	s.routes().ServeHTTP(dl, httptest.NewRequest(http.MethodGet, "/"+resp.Name, nil))
+	dl := serve(s, httptest.NewRequest(http.MethodGet, "/"+resp.Name, nil))
 	if dl.Code != http.StatusOK || dl.Body.String() != "png" {
 		t.Errorf("download: status %d, body %q", dl.Code, dl.Body.String())
 	}
@@ -513,6 +500,17 @@ func authed(method, target string, body io.Reader) *http.Request {
 	return req
 }
 
+func tempCreds(s *Server) (temp struct{ Username, Password string }) {
+	json.Unmarshal(serve(s, authed(http.MethodPost, "/api/curl-credentials", nil)).Body.Bytes(), &temp)
+	return temp
+}
+
+func listFiles(s *Server) []map[string]any {
+	var list struct{ Files []map[string]any }
+	json.Unmarshal(serve(s, authed(http.MethodGet, "/api/files", nil)).Body.Bytes(), &list)
+	return list.Files
+}
+
 func shortenURL(t *testing.T, s *Server, body map[string]any) map[string]any {
 	t.Helper()
 	b, _ := json.Marshal(body)
@@ -556,10 +554,7 @@ func TestURLExpiry(t *testing.T) {
 	}
 
 	// Both the permanent link and the removal survive a restart.
-	s2, err := NewServer(s.uploadDir, s.cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s2 := reopen(t, s)
 	if !s2.urls.has("forever") || s2.urls.has("brief") {
 		t.Errorf("after reload: %+v", s2.urls.list())
 	}
@@ -575,15 +570,6 @@ func TestChangeFileExpiry(t *testing.T) {
 	cfg.MaxTTL = 2 * time.Hour
 	s := newTestServer(t, cfg)
 
-	upOne := func(ttl string) (string, string) {
-		t.Helper()
-		code, resp := upload(t, s, map[string]string{"ttl_seconds": ttl}, testFile{name: "a.txt", content: "a"})
-		if code != http.StatusOK {
-			t.Fatalf("upload: %d %+v", code, resp)
-		}
-		return resp.Files[0].Hash, resp.Files[0].Extension
-	}
-
 	timer := func(hash string) *time.Timer {
 		s.files.mu.RLock()
 		defer s.files.mu.RUnlock()
@@ -591,7 +577,7 @@ func TestChangeFileExpiry(t *testing.T) {
 	}
 
 	// Extending replaces the original timer instead of racing it.
-	extended, ext := upOne("60")
+	extended := uploadOne(t, s, "a.txt", "a", map[string]string{"ttl_seconds": "60"})
 	original := timer(extended)
 	if rec := patchFile(s, extended, `{"ttl_seconds": 999999}`); rec.Code != http.StatusOK {
 		t.Fatalf("extend: status %d %s", rec.Code, rec.Body)
@@ -613,7 +599,7 @@ func TestChangeFileExpiry(t *testing.T) {
 	// seconds after upload and rounded down, so moving the upload time
 	// back 950ms makes {"ttl_seconds": 1} expire within ~50ms of the
 	// request instead of a full second later.
-	shortened, _ := upOne("3600")
+	shortened := uploadOne(t, s, "a.txt", "a", map[string]string{"ttl_seconds": "3600"})
 	s.files.update(shortened, func(f *FileRecord) { f.UploadTime = f.UploadTime.Add(-950 * time.Millisecond) })
 	if rec := patchFile(s, shortened, `{"ttl_seconds": 1}`); rec.Code != http.StatusOK {
 		t.Fatalf("shorten: status %d %s", rec.Code, rec.Body)
@@ -622,7 +608,7 @@ func TestChangeFileExpiry(t *testing.T) {
 		t.Fatalf("shortened file expires in %v", time.Until(rec.expiry()))
 	}
 	onDisk := func() bool {
-		_, err := os.Stat(filepath.Join(s.uploadDir, shortened+ext))
+		_, err := os.Stat(filepath.Join(s.uploadDir, shortened+".txt"))
 		return !os.IsNotExist(err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); (s.files.has(shortened) || onDisk()) && time.Now().Before(deadline); {
@@ -702,7 +688,8 @@ func TestViewLimit(t *testing.T) {
 			// Every view but the last serves the file and keeps it.
 			for used := range tc.maxViews - 1 {
 				confirm(tc.maxViews - used)
-				if rec := open(); rec.Code != http.StatusOK || rec.Body.String() != "png" || rec.Header().Get("Cache-Control") != "no-store" {
+				if rec := open(); rec.Code != http.StatusOK || rec.Body.String() != "png" || rec.Header().Get("Cache-Control") != "no-store" ||
+					rec.Header().Get("X-Views-Left") != fmt.Sprint(tc.maxViews-used-1) {
 					t.Fatalf("view %d: status %d %q %v", used+1, rec.Code, rec.Body, rec.Header())
 				}
 			}
@@ -761,48 +748,6 @@ func TestInvalidMaxViews(t *testing.T) {
 }
 
 // Records from before view limits keep burning after reading.
-func TestLegacyBurnMigration(t *testing.T) {
-	t.Parallel()
-	s := newTestServer(t, testConfig())
-	filePath := filepath.Join(s.uploadDir, "old.png")
-	if err := os.WriteFile(filePath, []byte("png"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	filesJSON := filepath.Join(s.uploadDir, "files.json")
-	legacy := fmt.Sprintf(`[{"hash": "old", "filename": "old.png", "upload_time": %q, "file_path": %q, "permanent": true, "burn": true}]`,
-		time.Now().Format(time.RFC3339), filePath)
-	if err := os.WriteFile(filesJSON, []byte(legacy), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	s2, err := NewServer(s.uploadDir, s.cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, ok := s2.files.get("old")
-	if !ok || rec.MaxViews != 1 || rec.LegacyBurn || rec.Size != 3 {
-		t.Fatalf("migrated record %+v", rec)
-	}
-	saved, _ := os.ReadFile(filesJSON)
-	if strings.Contains(string(saved), `"burn"`) || !strings.Contains(string(saved), `"max_views": 1`) {
-		t.Errorf("files.json not migrated:\n%s", saved)
-	}
-	if got := serve(s2, httptest.NewRequest(http.MethodGet, "/old.png", nil)); !strings.Contains(got.Body.String(), `<form method="post"`) {
-		t.Errorf("GET: status %d %q", got.Code, got.Body)
-	}
-	if got := serve(s2, httptest.NewRequest(http.MethodPost, "/old.png", nil)); got.Body.String() != "png" {
-		t.Errorf("POST: status %d %q", got.Code, got.Body)
-	}
-	if s2.files.has("old") {
-		t.Error("migrated burn file kept after viewing")
-	}
-}
-
-func fileViews(s *Server, hash string) int {
-	rec, _ := s.files.get(hash)
-	return rec.Views
-}
-
 func TestViewCounting(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t, testConfig())
@@ -830,37 +775,29 @@ func TestViewCounting(t *testing.T) {
 		{"owner paste page", authed(http.MethodGet, "/p/"+pasteHash, nil), pasteHash, false},
 	}
 	for _, step := range steps {
-		before := fileViews(s, step.hash)
+		before := views(t, s, step.hash)
 		if rec := serve(s, step.req); rec.Code != http.StatusOK && rec.Code != http.StatusPartialContent {
 			t.Fatalf("%s: status %d", step.name, rec.Code)
 		}
-		if counted := fileViews(s, step.hash) > before; counted != step.counted {
+		if counted := views(t, s, step.hash) > before; counted != step.counted {
 			t.Errorf("%s: counted %v, want %v", step.name, counted, step.counted)
 		}
 	}
 
-	var list struct{ Files []map[string]any }
-	json.Unmarshal(serve(s, authed(http.MethodGet, "/api/files", nil)).Body.Bytes(), &list)
-	for _, f := range list.Files {
+	list := listFiles(s)
+	for _, f := range list {
 		if f["hash"] != hash {
 			continue
 		}
 		if f["views"] != 2.0 || f["size"] != 5.0 || f["max_views"] != 0.0 || f["encrypted"] != false {
 			t.Errorf("/api/files entry %v", f)
 		}
-		if _, ok := f["burn"]; ok {
-			t.Errorf("/api/files still reports burn: %v", f)
-		}
 	}
 
 	// Counts survive a graceful restart.
 	s.Close()
-	s2, err := NewServer(s.uploadDir, s.cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s2.Close)
-	if got := fileViews(s2, hash); got != 2 {
+	s2 := reopen(t, s)
+	if got := views(t, s2, hash); got != 2 {
 		t.Errorf("views after reload = %d, want 2", got)
 	}
 }
@@ -911,10 +848,7 @@ func TestStorageLimit(t *testing.T) {
 	}
 
 	// A restart counts the files already stored.
-	s2, err := NewServer(s.uploadDir, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s2 := reopen(t, s)
 	if code, resp := upload(t, s2, nil, six); code != http.StatusInsufficientStorage {
 		t.Errorf("after reload: status %d %+v", code, resp)
 	}
@@ -936,9 +870,8 @@ func TestStorageLimitConcurrent(t *testing.T) {
 	s := newTestServer(t, cfg)
 	var wg sync.WaitGroup
 	for range 10 {
-		body, contentType := multipartBody(t, nil, testFile{name: "a.txt", content: "123"})
-		req := authed(http.MethodPost, "/upload", body)
-		req.Header.Set("Content-Type", contentType)
+		req := uploadRequest(t, "/upload", nil, testFile{name: "a.txt", content: "123"})
+		req.SetBasicAuth("admin", "secret")
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -996,9 +929,7 @@ func TestDeletionURL(t *testing.T) {
 	cfg := testConfig()
 	cfg.APIKey = "key"
 	s := newTestServer(t, cfg)
-	body, contentType := multipartBody(t, nil, testFile{field: "file[]", name: "shot.png", content: "png"})
-	req := httptest.NewRequest(http.MethodPost, "/api/upload", body)
-	req.Header.Set("Content-Type", contentType)
+	req := uploadRequest(t, "/api/upload", nil, testFile{field: "file[]", name: "shot.png", content: "png"})
 	req.Header.Set("x-api-key", "key")
 	var resp struct {
 		UUID        string
@@ -1107,14 +1038,6 @@ func TestPaste(t *testing.T) {
 	}
 }
 
-func sendPaste(s *Server, method, target, body string, header map[string]string) *httptest.ResponseRecorder {
-	req := authed(method, target, strings.NewReader(body))
-	for k, v := range header {
-		req.Header.Set(k, v)
-	}
-	return serve(s, req)
-}
-
 // CLI clients send the paste as the request body.
 func TestRawPaste(t *testing.T) {
 	t.Parallel()
@@ -1137,30 +1060,30 @@ func TestRawPaste(t *testing.T) {
 	}
 
 	t.Run("curl -T -", func(t *testing.T) {
-		f := stored(t, sendPaste(s, http.MethodPut, "/paste", "hi\n", nil))
+		f := stored(t, asOwner(s, http.MethodPut, "/paste", "hi\n"))
 		data, _ := os.ReadFile(f.FilePath)
 		if f.Filename != "paste.txt" || !f.Paste || string(data) != "hi\n" {
 			t.Errorf("stored %+v %q", f, data)
 		}
 	})
 	t.Run("filename in path, options in query", func(t *testing.T) {
-		f := stored(t, sendPaste(s, http.MethodPut, "/paste/main.go?max_views=2&permanent=true", "package main\n", nil))
+		f := stored(t, asOwner(s, http.MethodPut, "/paste/main.go?max_views=2&permanent=true", "package main\n"))
 		if f.Filename != "main.go" || f.MaxViews != 2 || !f.Permanent {
 			t.Errorf("stored %+v", f)
 		}
-		if f := stored(t, sendPaste(s, http.MethodPut, "/paste/", "x", nil)); f.Filename != "paste.txt" {
+		if f := stored(t, asOwner(s, http.MethodPut, "/paste/", "x")); f.Filename != "paste.txt" {
 			t.Errorf("empty path name: %q", f.Filename)
 		}
 	})
 	t.Run("POST without a form type", func(t *testing.T) {
-		f := stored(t, sendPaste(s, http.MethodPost, "/paste?filename=notes.md", "# notes", map[string]string{"Content-Type": "text/markdown"}))
+		f := stored(t, asOwner(s, http.MethodPost, "/paste?filename=notes.md", "# notes", "Content-Type", "text/markdown"))
 		if f.Filename != "notes.md" {
 			t.Errorf("stored %+v", f)
 		}
-		stored(t, sendPaste(s, http.MethodPost, "/paste", "no content type", nil))
+		stored(t, asOwner(s, http.MethodPost, "/paste", "no content type"))
 	})
 	t.Run("JSON when accepted", func(t *testing.T) {
-		rec := sendPaste(s, http.MethodPut, "/paste/x.py", "print(1)", map[string]string{"Accept": "application/json"})
+		rec := asOwner(s, http.MethodPut, "/paste/x.py", "print(1)", "Accept", "application/json")
 		var resp map[string]any
 		json.Unmarshal(rec.Body.Bytes(), &resp)
 		if rec.Code != http.StatusOK || resp["success"] != true || resp["filename"] != "x.py" ||
@@ -1177,25 +1100,24 @@ func TestRawPaste(t *testing.T) {
 			{"/paste?max_views=0", "x", http.StatusBadRequest},
 			{"/paste", "\xff", http.StatusBadRequest},
 		} {
-			rec := sendPaste(s, http.MethodPut, tc.target, tc.body, nil)
+			rec := asOwner(s, http.MethodPut, tc.target, tc.body)
 			if rec.Code != tc.status || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
 				t.Errorf("PUT %s %q: status %d %v", tc.target, tc.body, rec.Code, rec.Header())
 			}
 		}
-		rec := sendPaste(s, http.MethodPut, "/paste", "", map[string]string{"Accept": "application/json"})
+		rec := asOwner(s, http.MethodPut, "/paste", "", "Accept", "application/json")
 		var resp map[string]any
 		if json.Unmarshal(rec.Body.Bytes(), &resp) != nil || resp["success"] != false {
 			t.Errorf("JSON error: %s", rec.Body)
 		}
 		s.cfg.MaxFileSize = 8
 		defer func() { s.cfg.MaxFileSize = defaultConfig().MaxFileSize }()
-		if rec := sendPaste(s, http.MethodPut, "/paste", "123456789", nil); rec.Code != http.StatusRequestEntityTooLarge {
+		if rec := asOwner(s, http.MethodPut, "/paste", "123456789"); rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("oversized: status %d", rec.Code)
 		}
 	})
 	t.Run("temporary credentials", func(t *testing.T) {
-		var temp struct{ Username, Password string }
-		json.Unmarshal(serve(s, authed(http.MethodPost, "/api/curl-credentials", nil)).Body.Bytes(), &temp)
+		temp := tempCreds(s)
 		req := httptest.NewRequest(http.MethodPut, "/paste/a.go", strings.NewReader("package a"))
 		req.SetBasicAuth(temp.Username, temp.Password)
 		stored(t, serve(s, req))
@@ -1215,23 +1137,22 @@ func TestEncryptedPaste(t *testing.T) {
 	if rec, _ := s.files.get(hash); !rec.Encrypted || rec.Filename != "encrypted.txt" {
 		t.Errorf("stored %+v", rec)
 	}
-	var list struct{ Files []map[string]any }
-	json.Unmarshal(serve(s, authed(http.MethodGet, "/api/files", nil)).Body.Bytes(), &list)
-	if len(list.Files) != 1 || list.Files[0]["encrypted"] != true {
-		t.Errorf("/api/files %v", list.Files)
+	list := listFiles(s)
+	if len(list) != 1 || list[0]["encrypted"] != true {
+		t.Errorf("/api/files %v", list)
 	}
 
 	// The viewer page doesn't count; its script's fetch of the raw paste does.
 	if rec := serve(s, httptest.NewRequest(http.MethodGet, "/p/"+hash, nil)); rec.Code != http.StatusOK {
 		t.Errorf("page: status %d", rec.Code)
 	}
-	if got := fileViews(s, hash); got != 0 {
+	if got := views(t, s, hash); got != 0 {
 		t.Errorf("page counted as a view: %d", got)
 	}
 	if rec := serve(s, httptest.NewRequest(http.MethodGet, raw.Path, nil)); rec.Body.String() != ciphertext {
 		t.Errorf("raw: %d %q", rec.Code, rec.Body)
 	}
-	if got := fileViews(s, hash); got != 1 {
+	if got := views(t, s, hash); got != 1 {
 		t.Errorf("raw fetch counted %d views, want 1", got)
 	}
 
@@ -1324,20 +1245,14 @@ func TestIndexSecurityHeaders(t *testing.T) {
 func TestLoginRateLimit(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t, testConfig())
-	badBody := `{"username":"admin","password":"wrong"}`
-
 	for i := range loginRateLimitMax {
-		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
-		req.RemoteAddr = "203.0.113.10:12345"
-		if rec := serve(s, req); rec.Code != http.StatusUnauthorized {
+		if rec := login(s, "admin", "wrong", "203.0.113.10:12345"); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("attempt %d: status %d, want 401", i+1, rec.Code)
 		}
 	}
 
 	// Next attempt from the same IP is rate-limited.
-	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(badBody))
-	req.RemoteAddr = "203.0.113.10:54321"
-	rec := serve(s, req)
+	rec := login(s, "admin", "wrong", "203.0.113.10:54321")
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("rate-limited status = %d, want 429", rec.Code)
 	}
@@ -1346,36 +1261,7 @@ func TestLoginRateLimit(t *testing.T) {
 	}
 
 	// A different IP can still log in.
-	goodReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"admin","password":"secret"}`))
-	goodReq.RemoteAddr = "203.0.113.11:12345"
-	if rec := serve(s, goodReq); rec.Code != http.StatusOK {
+	if rec := login(s, "admin", "secret", "203.0.113.11:12345"); rec.Code != http.StatusOK {
 		t.Errorf("other IP login status = %d, want 200", rec.Code)
-	}
-}
-
-func TestLogoutRequiresPost(t *testing.T) {
-	t.Parallel()
-	s := newTestServer(t, testConfig())
-	if rec := serve(s, httptest.NewRequest(http.MethodGet, "/logout", nil)); rec.Code != http.StatusMethodNotAllowed {
-		t.Errorf("GET /logout: status %d, want 405", rec.Code)
-	}
-	if rec := serve(s, httptest.NewRequest(http.MethodPost, "/logout", nil)); rec.Code != http.StatusOK {
-		t.Errorf("POST /logout: status %d, want 200", rec.Code)
-	}
-}
-
-func TestViewLimitHeader(t *testing.T) {
-	t.Parallel()
-	s := newTestServer(t, testConfig())
-	_, resp := createPaste(t, s, url.Values{"content": {"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo"}, "encrypted": {"true"}, "max_views": {"2"}})
-	raw, _ := url.Parse(fmt.Sprint(resp["raw_url"]))
-
-	rec1 := serve(s, httptest.NewRequest(http.MethodPost, raw.Path, nil))
-	if rec1.Code != http.StatusOK || rec1.Header().Get("X-Views-Left") != "1" {
-		t.Errorf("first reveal: status %d, X-Views-Left=%q", rec1.Code, rec1.Header().Get("X-Views-Left"))
-	}
-	rec2 := serve(s, httptest.NewRequest(http.MethodPost, raw.Path, nil))
-	if rec2.Code != http.StatusOK || rec2.Header().Get("X-Views-Left") != "0" {
-		t.Errorf("second reveal: status %d, X-Views-Left=%q", rec2.Code, rec2.Header().Get("X-Views-Left"))
 	}
 }

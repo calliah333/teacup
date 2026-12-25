@@ -1,3 +1,7 @@
+{{define "dialogHead"}}<div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
+            <h2 id="{{index . 0}}" class="min-w-0 flex-1 truncate text-base font-semibold">{{index . 1}}</h2>
+            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>{{end -}}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -33,7 +37,6 @@
 <div class="mx-auto max-w-4xl px-4 pb-24 pt-5 sm:pt-6">
     <noscript><p class="alert-error">Teacup's web interface needs JavaScript.</p></noscript>
 
-    <!-- Sign in -->
     <main id="loginPage" class="hidden pt-[8vh]">
         <div class="card mx-auto max-w-sm p-6 sm:p-8">
             <img src="/static/icon.svg" alt="" class="mb-5 h-12 w-12">
@@ -54,7 +57,6 @@
         </div>
     </main>
 
-    <!-- Share -->
     <main id="sharePage" class="hidden space-y-5">
         <form id="composerForm" novalidate>
             <section id="composer" class="card" aria-label="New share">
@@ -211,7 +213,6 @@
         </section>
     </main>
 
-    <!-- Developer -->
     <main id="developerPage" class="hidden space-y-5">
         <section class="card p-4 sm:p-5" aria-labelledby="curlTitle">
             <h2 id="curlTitle" class="text-base font-semibold">Command line</h2>
@@ -223,7 +224,6 @@
                         <button type="button" data-curl="upload" class="btn" aria-label="Copy command: Upload a file">Copy command</button>
                     </div>
                     <pre class="whitespace-pre-wrap break-all rounded-md border border-border bg-secondary/50 p-3 text-xs"><code id="curl-upload"></code></pre>
-                    
                 </div>
                 <div>
                     <div class="mb-1.5 flex items-center justify-between gap-3">
@@ -300,10 +300,7 @@
 <div id="toasts" role="status" aria-live="polite" class="pointer-events-none fixed inset-x-4 bottom-4 z-40 flex flex-col items-center gap-2"></div>
 
 <dialog id="previewDialog" class="max-w-3xl" aria-labelledby="previewName">
-        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
-            <h2 id="previewName" class="min-w-0 flex-1 truncate text-base font-semibold"></h2>
-            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-        </div>
+        {{template "dialogHead" args "previewName" ""}}
         <div id="previewBody" class="min-h-0 flex-1 overflow-auto bg-background"></div>
         <div class="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
             <span id="previewMeta" class="hint mr-auto"></span>
@@ -313,10 +310,7 @@
 </dialog>
 
 <dialog id="expiryDialog" class="max-w-md" aria-labelledby="expiryTitle">
-        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
-            <h2 id="expiryTitle" class="min-w-0 flex-1 truncate text-base font-semibold">Change expiry</h2>
-            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-        </div>
+        {{template "dialogHead" args "expiryTitle" "Change expiry"}}
         <form id="expiryForm" novalidate>
             <div class="space-y-4 px-5 py-4">
                 <p id="expiryNow" class="break-words text-sm text-muted-foreground"></p>
@@ -331,10 +325,7 @@
 </dialog>
 
 <dialog id="bundleDialog" class="max-w-md" aria-labelledby="bundleHeading">
-        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
-            <h2 id="bundleHeading" class="min-w-0 flex-1 truncate text-base font-semibold">Share as one link</h2>
-            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-        </div>
+        {{template "dialogHead" args "bundleHeading" "Share as one link"}}
         <form id="bundleForm">
             <div class="space-y-3 px-5 py-4 text-sm">
                 <p id="bundleSummary" class="text-muted-foreground"></p>
@@ -352,10 +343,7 @@
 </dialog>
 
 <dialog id="qrDialog" class="max-w-sm" aria-labelledby="qrTitle">
-        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
-            <h2 id="qrTitle" class="min-w-0 flex-1 truncate text-base font-semibold">QR code</h2>
-            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-        </div>
+        {{template "dialogHead" args "qrTitle" "QR code"}}
         <div class="flex min-h-0 flex-col items-center gap-3 overflow-auto px-5 py-4">
             <!-- White backing keeps the code scannable in dark mode -->
             <canvas id="qrCanvas" class="h-auto max-w-full rounded-md bg-white" style="image-rendering: pixelated"></canvas>
@@ -369,10 +357,7 @@
 </dialog>
 
 <dialog id="copyDialog" class="max-w-md" aria-labelledby="copyTitle">
-        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
-            <h2 id="copyTitle" class="min-w-0 flex-1 truncate text-base font-semibold">Copy by hand</h2>
-            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-        </div>
+        {{template "dialogHead" args "copyTitle" "Copy by hand"}}
         <div class="space-y-3 px-5 py-4 text-sm">
             <p class="text-muted-foreground">The browser didn't allow copying. Select the text and copy it yourself.</p>
             <textarea id="copyText" readonly rows="3" aria-label="Text to copy" class="field w-full break-all py-2 font-mono"></textarea>
@@ -393,10 +378,7 @@
 </dialog>
 
 <dialog id="helpDialog" class="max-w-sm" aria-labelledby="helpTitle">
-        <div class="flex min-h-14 items-center gap-2 border-b border-border py-1.5 pl-5 pr-2">
-            <h2 id="helpTitle" class="min-w-0 flex-1 truncate text-base font-semibold">Keyboard shortcuts</h2>
-            <button type="button" data-close class="icon-btn" aria-label="Close" title="Close"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-        </div>
+        {{template "dialogHead" args "helpTitle" "Keyboard shortcuts"}}
         <dl class="divide-y divide-border overflow-auto px-5 py-2 text-sm"><div class="flex items-center justify-between gap-4 py-2"><dt>Choose files to upload</dt><dd class="shrink-0"><kbd>u</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Write or paste text</dt><dd class="shrink-0"><kbd>t</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Shorten a link</dt><dd class="shrink-0"><kbd>l</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Search the library</dt><dd class="shrink-0"><kbd>/</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Undo the last delete</dt><dd class="shrink-0"><kbd>z</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Show this help</dt><dd class="shrink-0"><kbd>?</kbd></dd></div><div class="flex items-center justify-between gap-4 py-2"><dt>Close a dialog or menu</dt><dd class="shrink-0"><kbd>Esc</kbd></dd></div></dl>
 </dialog>
 </body>

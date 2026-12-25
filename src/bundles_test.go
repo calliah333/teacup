@@ -17,28 +17,23 @@ import (
 	"time"
 )
 
-// asOwner sends a request with the owner's Basic Auth.
-func asOwner(s *Server, method, path, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.SetBasicAuth("admin", "secret")
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
-	return rec
+// asOwner sends a request with the owner's Basic Auth and the given
+// header names and values.
+func asOwner(s *Server, method, path, body string, header ...string) *httptest.ResponseRecorder {
+	req := authed(method, path, strings.NewReader(body))
+	for i := 0; i < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	return serve(s, req)
 }
 
 func anon(s *Server, method, path string) *httptest.ResponseRecorder {
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, httptest.NewRequest(method, path, nil))
-	return rec
+	return serve(s, httptest.NewRequest(method, path, nil))
 }
 
 func uploadOne(t *testing.T, s *Server, name, content string, fields map[string]string) string {
 	t.Helper()
-	code, resp := upload(t, s, fields, testFile{name: name, content: content})
-	if code != http.StatusOK {
-		t.Fatalf("upload %s: status %d", name, code)
-	}
-	return resp.Files[0].Hash
+	return fmt.Sprint(uploadLandingFile(t, s, fields, testFile{name: name, content: content})["hash"])
 }
 
 func bundleBody(title string, hashes ...string) string {
@@ -229,7 +224,7 @@ func TestBundlePage(t *testing.T) {
 	}
 	for _, want := range []string{
 		"&lt;script&gt;alert(1)", "&lt;b&gt;", "5 files", `href="/f/` + img, `href="/p/` + perm, `href="/f/` + once,
-		`src="/b/` + id + "/thumb/" + img + `"`, "1 view left", "Never expires", "Expires in 2 hours",
+		`src="/b/` + id + "/thumb/" + img + `"`, "1 view left", "never expires", "expires in 3h",
 		"1 view-limited file and 1 encrypted file", "Download all (3 files)", `href="/b/` + id + `/zip"`,
 	} {
 		if !strings.Contains(page, want) {

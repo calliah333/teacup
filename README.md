@@ -60,7 +60,11 @@ Add tests next to `e2e/smoke.test.mjs` and reuse `e2e/harness.mjs`: `open()` sta
 
 ## Brute-force protection
 
-teacup does not rate-limit itself. Every failed login, Basic Auth or API key attempt is logged as:
+After 10 wrong passwords within 5 minutes, an address gets `429` for `/login` and HTTP Basic Auth until the oldest of them is 5 minutes old. Signed-in sessions, API keys and temporary curl credentials keep working. The same wrong Basic Auth credentials count once, however often a client repeats them.
+
+Behind a reverse proxy, every visitor shares the proxy's address, so anyone can use up those attempts for everyone. Set `TRUST_PROXY=true` there: the limit then goes by the last `X-Forwarded-For` entry. Leave it off when clients can reach teacup directly, since they could make that header up. API keys are not limited.
+
+Every failed login, Basic Auth or API key attempt is logged as:
 
 ```
 2026/09/26 01:40:00 auth failure: remote=203.0.113.7 forwarded="" method=login
@@ -79,7 +83,8 @@ failregex = auth failure: remote=<HOST> forwarded=
 | --- | --- | --- |
 | `USERNAME`, `PASSWORD` | required | Login and HTTP Basic Auth credentials |
 | `API_KEY` | unset (disabled) | Owner key accepted in the `x-api-key` header on every authenticated endpoint. Prefer [delegated API keys](#api-keys) for apps |
-| `PORT` | `8080` | Listen port |
+| `PORT` | `8080` | Listen port, as a bare number |
+| `TRUST_PROXY` | `false` | Limit failed logins by `X-Forwarded-For`; only [behind a reverse proxy](#brute-force-protection) |
 | `MAX_FILE_SIZE_MB` | `100` | Maximum size of one file |
 | `MAX_FILES_PER_REQUEST` | `20` | Maximum files in one upload request |
 | `DEFAULT_TTL_HOURS` | `3` | Expiry used when an upload doesn't set one |

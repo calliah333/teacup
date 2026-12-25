@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // pasteState describes the view limit around one paste render.
@@ -134,7 +134,7 @@ var pasteTmpl = newPageTmpl("paste", `{{define "head"}}<!DOCTYPE html>
 	try { document.documentElement.classList.toggle('wrap', localStorage.getItem('teacup-wrap') === '1'); } catch (err) {}
 </script>
 <script src="/static/markdown.js" nonce="{{.Nonce}}" defer></script>
-<script src="/static/viewer.js" nonce="{{.Nonce}}" defer></script>
+<script src="/static/viewer.js" nonce="{{.Nonce}}" type="module"></script>
 {{if .Highlight}}<script src="`+hljsScript+`" integrity="`+hljsScriptSRI+`" crossorigin="anonymous" nonce="{{.Nonce}}" defer></script>{{end}}
 <style>`+pasteStyle+`</style></head>
 <body>{{template "pageHeader"}}<main>
@@ -183,7 +183,6 @@ type pasteConfig struct {
 	Raw          string `json:"raw"`
 	Filename     string `json:"filename"`
 	Limited      bool   `json:"limited"`
-	AfterReveal  string `json:"afterReveal"` // notice shown once a limited encrypted paste is revealed
 }
 
 func countFileLines(f *os.File) (lines int, size int64, err error) {
@@ -222,10 +221,10 @@ func renderPaste(w http.ResponseWriter, rec FileRecord, f *os.File, st pasteStat
 
 	fromName := languageFromName(rec.ext())
 	nonce := randomID(26)
-	raw := "/" + rec.Hash + rec.ext()
+	raw := rec.rawPath()
 	view := pasteView{
 		Title:     rec.Filename,
-		Meta:      countLines(lines) + " · " + formatBytes(size),
+		Meta:      countNoun(lines, "line") + " · " + formatBytes(size),
 		Nonce:     nonce,
 		Languages: languages,
 		Digits:    len(strconv.Itoa(lines)),
@@ -258,24 +257,24 @@ func renderPaste(w http.ResponseWriter, rec FileRecord, f *os.File, st pasteStat
 		view.DownloadURL = raw + "?dl=1"
 	}
 
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", nonceCSP(nonce, "'self'", "'none'"))
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
 	if st.Limited {
-		h.Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", "no-store")
 	}
-	if err := pasteTmpl.ExecuteTemplate(w, "head", view); err != nil {
-		log.Printf("Error rendering paste %s: %v", rec.Hash, err)
-		return
+	writePastePage(w, rec.Hash, view, func() error { return writeChunksStream(w, f) })
+}
+
+// writePastePage sends the viewer page around what body writes.
+func writePastePage(w http.ResponseWriter, hash string, view pasteView, body func() error) {
+	setPageHeaders(w, nonceCSP(view.Nonce, "'self'", "'none'"))
+	err := pasteTmpl.ExecuteTemplate(w, "head", view)
+	if err == nil {
+		err = body()
 	}
-	if err := writeChunksStream(w, f); err != nil {
-		log.Printf("Error rendering paste %s: %v", rec.Hash, err)
-		return
+	if err == nil {
+		err = pasteTmpl.ExecuteTemplate(w, "tail", view)
 	}
-	if err := pasteTmpl.ExecuteTemplate(w, "tail", view); err != nil {
-		log.Printf("Error rendering paste %s: %v", rec.Hash, err)
+	if err != nil {
+		log.Printf("Error rendering paste %s: %v", hash, err)
 	}
 }
 
@@ -294,48 +293,29 @@ func languageFromName(ext string) string {
 }
 
 // writeChunksStream streams r as escaped text in chunks of pasteChunkLines
-// lines without buffering the entire file in memory. An empty paste still
-// gets one (empty) chunk.
+// lines. Lines longer than the buffer go out in pieces, so memory use doesn't
+// depend on the paste. An empty paste still gets one (empty) chunk.
 func writeChunksStream(w io.Writer, r io.Reader) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	bw := bufio.NewWriterSize(w, 64<<10)
-	inChunk := false
-	chunkLines := 0
-	wroteAny := false
-
+	bw.WriteString(`<div class="chunk">`)
+	lines := 0
 	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			wroteAny = true
-			if !inChunk {
-				bw.WriteString(`<div class="chunk">`)
-				inChunk = true
-			}
-			if !utf8.Valid(line) {
-				line = bytes.ToValidUTF8(line, []byte("\uFFFD"))
-			}
-			writeEscaped(bw, line)
-			if line[len(line)-1] == '\n' {
-				chunkLines++
-				if chunkLines >= pasteChunkLines {
-					bw.WriteString(`</div>`)
-					inChunk = false
-					chunkLines = 0
-				}
-			}
+		piece, err := br.ReadSlice('\n')
+		if len(piece) > 0 && lines == pasteChunkLines {
+			bw.WriteString(`</div><div class="chunk">`)
+			lines = 0
 		}
-		if err == io.EOF {
+		writeEscaped(bw, piece)
+		if err == nil {
+			lines++
+		} else if err == io.EOF {
 			break
-		}
-		if err != nil {
+		} else if err != bufio.ErrBufferFull {
 			return err
 		}
 	}
-	if !wroteAny {
-		bw.WriteString(`<div class="chunk"></div>`)
-	} else if inChunk {
-		bw.WriteString(`</div>`)
-	}
+	bw.WriteString(`</div>`)
 	return bw.Flush()
 }
 
@@ -368,37 +348,32 @@ func writeEscaped(bw *bufio.Writer, b []byte) {
 	bw.Write(b[start:])
 }
 
-func countLines(n int) string {
-	if n == 1 {
-		return "1 line"
-	}
-	return strconv.Itoa(n) + " lines"
-}
-
 func viewsLeftNotice(n int) string {
-	if n == 1 {
-		return "This paste can be opened 1 more time before it is deleted."
-	}
-	return fmt.Sprintf("This paste can be opened %d more times before it is deleted.", n)
+	return "This paste can be opened " + countNoun(n, "more time") + " before it is deleted."
 }
 
+// formatBytes matches formatBytes in util.js.
 func formatBytes(n int64) string {
-	switch {
-	case n < 1<<10:
+	if n < 1<<10 {
 		return fmt.Sprintf("%d B", n)
-	case n < 1<<20:
-		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
-	default:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
 	}
+	value, units := float64(n)/(1<<10), []string{"KB", "MB", "GB", "TB"}
+	for value >= 1<<10 && len(units) > 1 {
+		value /= 1 << 10
+		units = units[1:]
+	}
+	if value < 10 {
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", value), ".0") + " " + units[0]
+	}
+	return fmt.Sprintf("%d %s", int64(math.Round(value)), units[0])
 }
 
 // renderEncryptedPaste renders the shell page for an end-to-end encrypted
 // paste. The browser fetches the ciphertext from the raw URL and decrypts it
-// with the key in the URL fragment; st.ViewsLeft counts views before reveal.
+// with the key in the URL fragment.
 // The server never sees the plaintext, so the shell carries no content and
 // isn't counted as a view itself.
-func renderEncryptedPaste(w http.ResponseWriter, rec FileRecord, st pasteState) {
+func renderEncryptedPaste(w http.ResponseWriter, rec FileRecord) {
 	nonce := randomID(26)
 	view := pasteView{
 		Title:     "Encrypted paste",
@@ -413,34 +388,20 @@ func renderEncryptedPaste(w http.ResponseWriter, rec FileRecord, st pasteState) 
 			ChunkLines:   pasteChunkLines,
 			MaxHighlight: maxHighlightBytes,
 			Encrypted:    true,
-			Raw:          "/" + rec.Hash + rec.ext(),
-			Limited:      st.Limited,
+			Raw:          rec.rawPath(),
+			Limited:      rec.MaxViews > 0,
 		},
 	}
-	if st.Limited {
-		left := max(st.ViewsLeft, 1)
-		if left == 1 {
+	if rec.MaxViews > 0 {
+		if left := rec.viewsLeft(); left == 1 {
 			view.RevealNotice = "This paste is deleted as soon as it is revealed."
 			view.RevealLabel = "Reveal (1 view left)"
-			view.Config.AfterReveal = deletedNotice
 		} else {
 			view.RevealNotice = fmt.Sprintf("This paste can be opened %d more times. Revealing it uses one view.", left)
 			view.RevealLabel = fmt.Sprintf("Reveal (%d views left)", left)
-			view.Config.AfterReveal = viewsLeftNotice(left - 1)
 		}
 	}
 
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", nonceCSP(nonce, "'self'", "'none'"))
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Cache-Control", "no-store")
-	if err := pasteTmpl.ExecuteTemplate(w, "head", view); err != nil {
-		log.Printf("Error rendering encrypted paste %s: %v", rec.Hash, err)
-		return
-	}
-	if err := pasteTmpl.ExecuteTemplate(w, "tail", view); err != nil {
-		log.Printf("Error rendering encrypted paste %s: %v", rec.Hash, err)
-	}
+	w.Header().Set("Cache-Control", "no-store")
+	writePastePage(w, rec.Hash, view, func() error { return nil })
 }

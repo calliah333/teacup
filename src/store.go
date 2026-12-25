@@ -30,7 +30,7 @@ const storeFlushDelay = 2 * time.Second
 var syncFile = (*os.File).Sync
 
 // store keeps records in memory for lookups and persists them as a JSON
-// array on every change. Each record with an expiry has a timer that
+// array when they change (updateDeferred waits a little). Each record with an expiry has a timer that
 // removes it and then calls onExpire. onRemove runs after any removal:
 // take, updateOrRemove or expiry. Both callbacks run without the store lock.
 type store[T record] struct {
@@ -110,11 +110,12 @@ func (s *store[T]) has(key string) bool {
 	return ok
 }
 
-// list returns all records, oldest first.
+// list returns all unexpired records, oldest first.
 func (s *store[T]) list() []T {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.sortedLocked()
+	now := time.Now()
+	return slices.DeleteFunc(s.sortedLocked(), func(rec T) bool { return expired(rec, now) })
 }
 
 // add stores rec, failing with errKeyTaken when its key exists.
@@ -132,6 +133,17 @@ func (s *store[T]) add(rec T) error {
 	}
 	s.scheduleLocked(rec)
 	return nil
+}
+
+// addNew stores the record build makes under a random ID of length
+// characters, trying again while the ID is taken.
+func (s *store[T]) addNew(length int, build func(id string) T) (T, error) {
+	for {
+		rec := build(randomID(length))
+		if err := s.add(rec); !errors.Is(err, errKeyTaken) {
+			return rec, err
+		}
+	}
 }
 
 // take removes and returns the record for key. Expired records are taken
@@ -159,36 +171,22 @@ func (s *store[T]) take(key string) (rec T, found bool, err error) {
 	return rec, true, nil
 }
 
-// update applies fn to the record for key and reschedules its expiry.
+// update applies fn to the unexpired record for key and reschedules its expiry.
 // fn must not change the key.
 func (s *store[T]) update(key string, fn func(*T)) (T, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	old, ok := s.items[key]
-	if !ok {
-		return old, false, nil
-	}
-	rec := old
-	fn(&rec)
-	s.items[key] = rec
-	if err := s.saveLocked(); err != nil {
-		s.items[key] = old
-		var zero T
-		return zero, false, err
-	}
-	s.scheduleLocked(rec)
-	return rec, true, nil
+	rec, found, _, err := s.updateOrRemove(key, func(rec *T) bool { fn(rec); return false })
+	return rec, found, err
 }
 
 // updateDeferred applies fn to the record for key in memory and schedules a
 // debounced save to disk. Use for non-critical metadata like view or click
 // counters where losing a few increments on a hard crash is acceptable.
-func (s *store[T]) updateDeferred(key string, fn func(*T)) bool {
+func (s *store[T]) updateDeferred(key string, fn func(*T)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.items[key]
 	if !ok || expired(rec, time.Now()) {
-		return false
+		return
 	}
 	fn(&rec)
 	s.items[key] = rec
@@ -196,7 +194,6 @@ func (s *store[T]) updateDeferred(key string, fn func(*T)) bool {
 	if !s.closed && s.flushTimer == nil {
 		s.flushTimer = time.AfterFunc(storeFlushDelay, s.flush)
 	}
-	return true
 }
 
 func (s *store[T]) flush() {

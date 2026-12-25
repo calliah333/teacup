@@ -1,5 +1,5 @@
 // The Developer page: curl commands and delegated API keys.
-import { $, api, escapeHtml, formatAgo, formatBytes, formatDate, formatDuration, now } from './util.js';
+import { $, api, escapeHtml, formatAgo, formatBytes, formatDate, formatDuration, now, showMessage } from './util.js';
 import { data, onData, reload } from './data.js';
 import { confirmDialog, copyOrShow, toast } from './ui.js';
 import { showUploadsOf } from './library.js';
@@ -16,9 +16,7 @@ for (const [kind, command] of Object.entries(commands('********:********'))) $(`
 
 async function freshCredentials() {
     if (credentials && Date.now() - credentials.at < CREDENTIALS_MS) return credentials;
-    const response = await fetch('/api/curl-credentials', { method: 'POST' });
-    if (!response.ok) throw new Error(`server error (${response.status})`);
-    const { username, password } = await response.json();
+    const { username, password } = await api('/api/curl-credentials', { method: 'POST' });
     credentials = { auth: `${username}:${password}`, at: Date.now() };
     return credentials;
 }
@@ -44,10 +42,6 @@ document.addEventListener('click', async e => {
     }
 });
 
-function showKeyError(message) {
-    $('keyError').textContent = message;
-    $('keyError').classList.toggle('hidden', !message);
-}
 function hideNewKey() {
     $('newKey').classList.add('hidden');
     $('newKeyToken').textContent = '';
@@ -56,7 +50,7 @@ function hideNewKey() {
 
 $('keyForm').addEventListener('submit', async e => {
     e.preventDefault();
-    showKeyError('');
+    showMessage($('keyError'), '');
     $('keyCreate').disabled = true;
     try {
         const ttl = Number($('keyTtl').value);
@@ -71,7 +65,7 @@ $('keyForm').addEventListener('submit', async e => {
         $('newKeyCopy').focus();
         reload();
     } catch (err) {
-        showKeyError(`Couldn't create the key: ${err.message}`);
+        showMessage($('keyError'), `Couldn't create the key: ${err.message}`);
     } finally {
         $('keyCreate').disabled = false;
     }
@@ -95,7 +89,6 @@ function renderKeys() {
     const html = data.keys.map(key => {
         const name = escapeHtml(key.name);
         const left = key.expires_at ? (Date.parse(key.expires_at) - now()) / 1000 : null;
-        const counted = key.uploads !== undefined;
         return `
             <tr class="block border-b border-border px-4 py-3 last:border-b-0 md:table-row md:p-0">
                 <th scope="row" class="block pb-1 text-left font-medium md:table-cell md:max-w-56 md:px-4 md:py-2.5">
@@ -104,8 +97,8 @@ function renderKeys() {
                 </th>
                 ${cell('Access', key.scope === 'full' ? 'Full' : 'Upload')}
                 ${cell('Last used', key.last_used ? ago(key.last_used) : 'Never')}
-                ${cell('Uploads', counted ? key.uploads.toLocaleString() : '–', 'tabular-nums md:text-right')}
-                ${cell('Data', key.bytes_uploaded !== undefined ? formatBytes(key.bytes_uploaded) : '–', 'tabular-nums md:text-right')}
+                ${cell('Uploads', key.uploads.toLocaleString(), 'tabular-nums md:text-right')}
+                ${cell('Data', formatBytes(key.bytes_uploaded), 'tabular-nums md:text-right')}
                 ${cell('Expires', left === null ? 'Never' : `<span title="${escapeHtml(formatDate(key.expires_at))}">${left > 0 ? `in ${formatDuration(left)}` : 'Expired'}</span>`)}
                 <td class="flex gap-2 pt-2 md:table-cell md:whitespace-nowrap md:py-1.5 md:pl-3 md:pr-2 md:text-right">
                     <button type="button" data-uploads="${escapeHtml(key.id)}" class="btn md:border-transparent md:bg-transparent" aria-label="Show uploads of ${name}"${key.uploads ? '' : ' disabled'}>Show uploads</button>
@@ -137,12 +130,12 @@ $('keysBody').addEventListener('click', async e => {
         action: 'Revoke',
     });
     if (!confirmed) return;
-    showKeyError('');
+    showMessage($('keyError'), '');
     try {
         await api(`/api/keys/${encodeURIComponent(key.id)}`, { method: 'DELETE' });
         toast(`Revoked ${key.name}`);
     } catch (err) {
-        showKeyError(`Couldn't revoke the key: ${err.message}`);
+        showMessage($('keyError'), `Couldn't revoke the key: ${err.message}`);
     }
     reload();
 });

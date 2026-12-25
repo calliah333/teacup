@@ -20,9 +20,8 @@ func get(s *Server, target string) *httptest.ResponseRecorder {
 // uploadOne uploads one file and returns its entry from the response.
 func uploadLandingFile(t *testing.T, s *Server, fields map[string]string, f testFile) map[string]any {
 	t.Helper()
-	body, contentType := multipartBody(t, fields, f)
-	req := authed(http.MethodPost, "/upload", body)
-	req.Header.Set("Content-Type", contentType)
+	req := uploadRequest(t, "/upload", fields, f)
+	req.SetBasicAuth("admin", "secret")
 	rec := serve(s, req)
 	var resp struct{ Files []map[string]any }
 	json.Unmarshal(rec.Body.Bytes(), &resp)
@@ -77,7 +76,7 @@ func TestLandingPage(t *testing.T) {
 					t.Errorf("page contains %q", not)
 				}
 			}
-			if got := fileViews(s, hash); got != 0 {
+			if got := views(t, s, hash); got != 0 {
 				t.Errorf("page load counted %d views", got)
 			}
 			// The page's own link works, whatever the extension.
@@ -85,7 +84,7 @@ func TestLandingPage(t *testing.T) {
 				if rec := get(s, m[1]); rec.Code != http.StatusOK || rec.Body.String() != tc.content {
 					t.Errorf("GET %s: status %d", m[1], rec.Code)
 				}
-				if got := fileViews(s, hash); got != 1 {
+				if got := views(t, s, hash); got != 1 {
 					t.Errorf("fetching the file counted %d views, want 1", got)
 				}
 			}
@@ -114,16 +113,15 @@ func TestPageURL(t *testing.T) {
 		t.Errorf("upload: %v", up)
 	}
 	_, paste := createPaste(t, s, url.Values{"content": {"x"}})
-	var list struct{ Files []map[string]any }
-	json.Unmarshal(serve(s, authed(http.MethodGet, "/api/files", nil)).Body.Bytes(), &list)
+	list := listFiles(s)
 	want := map[any]string{up["hash"]: "/f/" + hash, paste["hash"]: fmt.Sprint("/p/", paste["hash"])}
-	for _, f := range list.Files {
+	for _, f := range list {
 		if f["page_url"] != want[f["hash"]] {
 			t.Errorf("/api/files page_url = %v, want %v", f["page_url"], want[f["hash"]])
 		}
 	}
-	if len(list.Files) != 2 || list.Files[0]["view_url"] != "/"+hash+".png" {
-		t.Errorf("/api/files %v", list.Files)
+	if len(list) != 2 || list[0]["view_url"] != "/"+hash+".png" {
+		t.Errorf("/api/files %v", list)
 	}
 }
 

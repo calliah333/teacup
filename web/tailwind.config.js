@@ -20,22 +20,9 @@ module.exports = {
                     DEFAULT: tokenColor('primary'),
                     foreground: tokenColor('primary-foreground'),
                 },
-                secondary: {
-                    DEFAULT: tokenColor('secondary'),
-                    foreground: tokenColor('secondary-foreground'),
-                },
-                destructive: {
-                    DEFAULT: tokenColor('destructive'),
-                    foreground: tokenColor('destructive-foreground'),
-                },
-                muted: {
-                    DEFAULT: tokenColor('muted'),
-                    foreground: tokenColor('muted-foreground'),
-                },
-                accent: {
-                    DEFAULT: tokenColor('accent'),
-                    foreground: tokenColor('accent-foreground'),
-                },
+                secondary: tokenColor('secondary'),
+                'muted-foreground': tokenColor('muted-foreground'),
+                accent: tokenColor('accent'),
                 popover: {
                     DEFAULT: tokenColor('popover'),
                     foreground: tokenColor('popover-foreground'),

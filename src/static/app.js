@@ -1,5 +1,5 @@
 // Entry point of the web UI: signing in, the two pages, shortcuts and page-wide drops.
-import { $, loadConfig, session } from './util.js';
+import { $, api, loadConfig, session, showMessage } from './util.js';
 import { data, reload, resetData } from './data.js';
 import { flushTrash, undoLast } from './trash.js';
 import { clearToasts, dialogOpen, toast } from './ui.js';
@@ -54,13 +54,12 @@ $('loginForm').addEventListener('submit', async e => {
     e.preventDefault();
     const button = $('loginBtn');
     const fail = message => {
-        $('loginError').textContent = message;
-        $('loginError').classList.remove('hidden');
+        showMessage($('loginError'), message);
         $('password').select();
     };
     button.disabled = true;
     button.textContent = 'Signing in…';
-    $('loginError').classList.add('hidden');
+    showMessage($('loginError'), '');
     try {
         const response = await fetch('/login', {
             method: 'POST',
@@ -87,8 +86,7 @@ $('logoutBtn').addEventListener('click', async () => {
     // Waiting deletions need the session
     await flushTrash();
     try {
-        const response = await fetch('/logout', { method: 'POST' });
-        if (!response.ok) throw new Error(`server error (${response.status})`);
+        await api('/logout', { method: 'POST' });
     } catch (err) {
         toast(`Couldn't sign out: ${err.message}`, { error: true });
         return;
@@ -191,7 +189,7 @@ async function checkAuth() {
         const response = await fetch('/check-auth');
         return Boolean((await response.json()).authenticated);
     } catch (err) {
-        console.error('Error checking auth:', err);
+        toast(`Couldn't reach the server: ${err.message}`, { error: true });
         return false;
     }
 }

@@ -20,6 +20,16 @@ func nonceCSP(nonce, imgSrc, mediaSrc string) string {
 	return "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline'; img-src " + imgSrc + "; media-src " + mediaSrc + "; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 }
 
+// setPageHeaders sets the headers every HTML page has.
+func setPageHeaders(w http.ResponseWriter, csp string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", csp)
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+}
+
 // pageStyle is the look shared by every public page. The color tokens are
 // those of web/app.css; theme.js puts the dark class on the root element.
 const pageStyle = `
@@ -35,7 +45,6 @@ a { color: hsl(var(--primary)); }
 .site .mark img { width: 1.5rem; height: 1.5rem; display: block; }
 .site .theme { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border: 0; border-radius: .375rem; background: none; color: hsl(var(--muted-foreground)); cursor: pointer; }
 .site .theme:hover { background: hsl(var(--muted)); color: hsl(var(--foreground)); }
-.site .theme svg { width: 1.125rem; height: 1.125rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 main { width: calc(100% - 2rem); max-width: 34rem; margin: 10vh auto 2rem; padding: 1.5rem; background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: .5rem; }
 h1 { font-size: 1.25rem; line-height: 1.35; margin: 0 0 .5rem; overflow-wrap: anywhere; }
 p { color: hsl(var(--muted-foreground)); margin: 0 0 1.25rem; overflow-wrap: anywhere; }
@@ -62,15 +71,11 @@ var pageParts = template.Must(template.New("parts").Parse(`
 {{define "pageHead"}}<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <script src="/static/theme.js"{{with .}} nonce="{{.}}"{{end}}></script>
-<script src="/static/page.js"{{with .}} nonce="{{.}}"{{end}} defer></script>
+<script src="/static/page.js"{{with .}} nonce="{{.}}"{{end}} type="module"></script>
 <style>` + pageStyle + `</style>{{end}}
 
 {{define "pageHeader"}}<header class="site"><a class="mark" href="/"><img src="/static/icon.svg" alt="">Teacup</a>
-<button type="button" class="theme" id="theme" hidden>
-<svg data-theme="light" viewBox="0 0 24 24" aria-hidden="true" hidden><circle cx="12" cy="12" r="4"/><path d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.4 6.4-.7-.7M6.3 6.3l-.7-.7m12.8 0-.7.7M6.3 17.7l-.7.7"/></svg>
-<svg data-theme="dark" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M20.4 15.4A9 9 0 0 1 8.6 3.6 9 9 0 1 0 20.4 15.4z"/></svg>
-<svg data-theme="system" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M9.8 17 9 20l-1 1h8l-1-1-.8-3M3 13h18M5 17h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2z"/></svg>
-</button></header>{{end}}
+<button type="button" class="theme" id="theme" hidden></button></header>{{end}}
 
 {{define "fileStatus"}}<span id="status-line"{{with .Path}} data-status="{{.}}"{{end}}>
 {{- if .Deleted}}deleted from the server{{else -}}
@@ -118,18 +123,11 @@ func (f fileStatus) Datetime() string  { return f.Expires.UTC().Format(time.RFC3
 func (f fileStatus) Exact() string     { return f.Expires.UTC().Format("2 Jan 2006 15:04 UTC") }
 func (f fileStatus) Seconds() int64    { return secondsLeft(f.Expires) }
 func (f fileStatus) ExpiresIn() string { return expiresIn(f.Expires, time.Now()) }
-func (f fileStatus) Views() string     { return countViews(f.Left) }
+func (f fileStatus) Views() string     { return countNoun(f.Left, "view") + " left" }
 
 // secondsLeft rounds up, so a page never asks for news before the expiry.
 func secondsLeft(at time.Time) int64 {
 	return max(0, int64(math.Ceil(time.Until(at).Seconds())))
-}
-
-func countViews(n int) string {
-	if n == 1 {
-		return "1 view left"
-	}
-	return fmt.Sprintf("%d views left", n)
 }
 
 // expiresIn words a file's remaining time; page.js does the same. Minutes
@@ -174,12 +172,8 @@ type pageForm struct {
 }
 
 func renderPage(w http.ResponseWriter, status int, p page) {
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", pageCSP)
-	h.Set("Cache-Control", "no-store")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("X-Content-Type-Options", "nosniff")
+	setPageHeaders(w, pageCSP)
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	pageTmpl.Execute(w, p)
 }

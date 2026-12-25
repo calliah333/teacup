@@ -1,6 +1,6 @@
 // The library: files, pastes, short links and bundles in one sortable,
 // filterable list.
-import { $, api, escapeHtml, formatAgo, formatBytes, formatDate, formatDuration, now, plural, runLimited, session, stored } from './util.js';
+import { $, decodeText, api, escapeHtml, formatAgo, formatBytes, formatDate, formatDuration, now, plural, runLimited, session, showMessage, stored } from './util.js';
 import { data, dropExpired, keyName, onData, reload } from './data.js';
 import { deleteNow, describe, isTrashed, trash } from './trash.js';
 import { confirmDialog, copyOrShow, flashCheck, openMenu, showQr, toast } from './ui.js';
@@ -181,7 +181,6 @@ function render() {
     const alive = data.items.filter(item => !isTrashed(item.key));
     const byKey = item => !view.key || (view.key === 'owner' ? !item.keyId : item.keyId === view.key);
     const matching = alive.filter(item => byKey(item) && (!query || item.search.includes(query)));
-    if (view.kind === 'bundle' && !data.bundles) view.kind = 'all';
     shown = matching.filter(item => view.kind === 'all' || item.kind === view.kind).sort(compare);
 
     renderFilters(matching);
@@ -237,7 +236,7 @@ const more = new IntersectionObserver(entries => {
 more.observe($('libraryMore'));
 
 function renderFilters(matching) {
-    const html = KINDS.filter(([kind]) => kind !== 'bundle' || data.bundles).map(([kind, label]) => {
+    const html = KINDS.map(([kind, label]) => {
         const count = kind === 'all' ? matching.length : matching.filter(item => item.kind === kind).length;
         return `<label class="chip"><input type="radio" name="libraryKind" value="${kind}"${kind === view.kind ? ' checked' : ''}><span class="gap-1.5">${label}<span class="text-xs tabular-nums opacity-70">${count}</span></span></label>`;
     }).join('');
@@ -357,7 +356,6 @@ function syncSelection() {
     $('bulkCount').textContent = `${n} selected`;
     const items = selection();
     $('bulkExpiry').disabled = !items.some(hasExpiry);
-    $('bulkShare').classList.toggle('hidden', !data.bundles);
     $('bulkShare').disabled = !items.some(canBundle);
 }
 const selection = () => shown.filter(item => selected.has(item.key));
@@ -397,7 +395,7 @@ $('bulkDelete').addEventListener('click', async () => {
     bulkDeleting = true;
     selected.clear();
     const progress = toast(`Deleting ${describe(items)}…`, { duration: Infinity });
-    const failed = await deleteNow(items, () => {});
+    const failed = await deleteNow(items);
     bulkDeleting = false;
     progress.close();
     // Keep the failures selected so they can be retried
@@ -479,7 +477,7 @@ function menuItems(item) {
 }
 
 // Change expiry
-const expiry = expiryPicker($('expiryPicker'), { label: 'Expires' });
+const expiry = expiryPicker($('expiryPicker'));
 let expiryItems = [];
 
 function openExpiry(items) {
@@ -492,7 +490,7 @@ function openExpiry(items) {
         : item.expires ? `${item.name} expires in ${formatDuration(Math.max(1, (item.expires - now()) / 1000))}. The new time counts from now.`
         : `${item.name} never expires. The new time counts from now.`;
     expiry.show(single && !item.expires ? { choice: 'forever' } : null);
-    $('expiryError').classList.add('hidden');
+    showMessage($('expiryError'), '');
     $('expiryDialog').showModal();
     $('expiryPicker').querySelector(':checked')?.focus();
 }
@@ -510,8 +508,7 @@ $('expiryForm').addEventListener('submit', async e => {
     $('expirySave').disabled = false;
     const failed = items.filter((item, i) => errors[i]);
     if (failed.length === items.length) {
-        $('expiryError').textContent = `Couldn't change the expiry: ${errors[0]}`;
-        $('expiryError').classList.remove('hidden');
+        showMessage($('expiryError'), `Couldn't change the expiry: ${errors[0]}`);
         return;
     }
     $('expiryDialog').close();
@@ -538,8 +535,7 @@ function openBundle(items) {
     if (left.length > encrypted) notes.push(`${plural(left.length - encrypted, 'link')} left out: only files and pastes can be bundled.`);
     if (bundleItems.length > 200) notes.push(`One link holds at most 200 files; ${bundleItems.length} are selected.`);
     $('bundleSummary').textContent = `${describe(bundleItems)} on one page, with a zip download. Each keeps its own expiry and view limit.`;
-    $('bundleNotes').textContent = notes.join(' ');
-    $('bundleNotes').classList.toggle('hidden', !notes.length);
+    showMessage($('bundleNotes'), notes.join(' '));
     $('bundleCreate').disabled = bundleItems.length > 200;
     $('bundleTitle').value = '';
     $('bundleDialog').showModal();
@@ -597,14 +593,11 @@ async function openPreview(item) {
         const response = await fetch(item.url, { headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` } });
         if (response.status === 404) throw new Error('it was deleted or has expired');
         if (!response.ok) throw new Error(`server error (${response.status})`);
-        const bytes = new Uint8Array(await response.arrayBuffer());
+        const bytes = await response.arrayBuffer();
         if (run !== previewRun) return;
-        let text;
-        try {
-            if (bytes.includes(0)) throw new Error('binary');
-            // stream: a character cut off by the limit isn't an error
-            text = new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true });
-        } catch (err) {
+        // stream: a character cut off by the limit isn't an error
+        const text = decodeText(bytes, { stream: true });
+        if (text === null) {
             message('No preview for this type of file. Download it to open it.');
             return;
         }

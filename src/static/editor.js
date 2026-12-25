@@ -1,6 +1,6 @@
 // The Text tab's editor: languages, size counter, drafts, Tab handling and
 // loading dropped files.
-import { $, CAN_ENCRYPT, config, formatBytes } from './util.js';
+import { $, CAN_ENCRYPT, config, decodeText, formatBytes, languageFromName, plural, showMessage, stored } from './util.js';
 
 const pasteContent = $('pasteContent');
 const pasteFilename = $('pasteFilename');
@@ -14,19 +14,12 @@ const submitBtn = $('pasteBtn');
 // language to the filename, or to the viewer's detection without one.
 const autoOption = pasteLanguage.options[0];
 
-function languageOf(name) {
-    const dot = name.lastIndexOf('.');
-    const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-    // The server names pastes .txt by default, so that says nothing about them
-    if (!ext || ext === 'txt' || ext === 'text') return null;
-    return [...pasteLanguage.options].find(o => o.dataset.exts?.split(' ').includes(ext))?.textContent ?? 'Plain text';
-}
-
 // The menu says what "auto" means for the filename, and the filename's
 // placeholder what an unnamed paste will be called
 function syncLanguage() {
-    const label = languageOf(pasteFilename.value.trim());
-    autoOption.textContent = label ? `Auto (${label})` : 'Auto-detect';
+    const language = languageFromName(pasteLanguage, pasteFilename.value.trim());
+    const label = [...pasteLanguage.options].find(o => o.value === language).textContent;
+    autoOption.textContent = language ? `Auto (${label})` : 'Auto-detect';
     pasteFilename.placeholder = defaultFilename();
 }
 
@@ -108,7 +101,7 @@ export function updatePasteStats() {
     const encrypted = pasteEncrypt.checked;
     const size = encrypted ? encryptedPayloadSize(pasteMeta(), json) : bytes;
     const over = size > config.maxFileSize;
-    let text = `${lines} ${lines === 1 ? 'line' : 'lines'} · ${formatBytes(bytes)}`;
+    let text = `${plural(lines, 'line')} · ${formatBytes(bytes)}`;
     if (encrypted && bytes > 0) text += ` (${formatBytes(size)} encrypted)`;
     if (over) text += ` · over the ${formatBytes(config.maxFileSize)} limit`;
     pasteStats.textContent = text;
@@ -128,13 +121,8 @@ function updatePasteStatsSoon() {
     });
 }
 
-export function showPasteNotice(message) {
-    pasteNotice.textContent = message;
-    pasteNotice.classList.toggle('hidden', !message);
-}
-
 pasteContent.addEventListener('input', () => {
-    showPasteNotice('');
+    showMessage(pasteNotice, '');
     updatePasteStatsSoon();
     saveDraftSoon();
 });
@@ -146,19 +134,16 @@ let draftTimer = 0;
 
 function saveDraft() {
     clearTimeout(draftTimer);
-    try {
-        if (!pasteContent.value && !pasteFilename.value) {
-            localStorage.removeItem(DRAFT_KEY);
-            return;
-        }
-        localStorage.setItem(DRAFT_KEY, JSON.stringify({
-            content: pasteContent.value,
-            filename: pasteFilename.value,
-            language: pasteLanguage.value,
-        }));
-    } catch (err) {
-        // Over the storage quota (a very large paste) or storage blocked: no draft is kept
+    if (!pasteContent.value && !pasteFilename.value) {
+        stored.remove(DRAFT_KEY);
+        return;
     }
+    // Not kept when over the storage quota (a very large paste)
+    stored.set(DRAFT_KEY, {
+        content: pasteContent.value,
+        filename: pasteFilename.value,
+        language: pasteLanguage.value,
+    });
 }
 
 function saveDraftSoon() {
@@ -168,21 +153,22 @@ function saveDraftSoon() {
 
 export function clearDraft() {
     clearTimeout(draftTimer);
-    try {
-        localStorage.removeItem(DRAFT_KEY);
-    } catch (err) {
-        // Storage blocked: nothing was saved either
-    }
+    stored.remove(DRAFT_KEY);
+}
+
+// Empties the editor. The fields too, or leaving the page would save them again
+export function resetEditor() {
+    pasteContent.value = '';
+    pasteFilename.value = '';
+    setLanguage('');
+    showMessage(pasteNotice, '');
+    clearDraft();
+    updatePasteStats();
 }
 
 // Restores a saved draft; true when it had content
 export function restoreDraft() {
-    let draft;
-    try {
-        draft = JSON.parse(localStorage.getItem(DRAFT_KEY));
-    } catch (err) {
-        return false;
-    }
+    const draft = stored.get(DRAFT_KEY);
     if (!draft || typeof draft !== 'object') return false;
     pasteContent.value = typeof draft.content === 'string' ? draft.content : '';
     pasteFilename.value = typeof draft.filename === 'string' ? draft.filename : '';
@@ -268,7 +254,7 @@ pasteContent.addEventListener('keydown', (e) => {
 });
 pasteContent.addEventListener('blur', () => { tabLeavesEditor = false; });
 if (/Mac|iPhone|iPad/.test(navigator.platform)) {
-    document.getElementById('pasteSubmitKeys').textContent = '⌘+Enter';
+    $('pasteSubmitKeys').textContent = '⌘+Enter';
 }
 
 // Dropping a text file onto the editor loads it; binary and non-UTF-8 files are refused
@@ -276,15 +262,8 @@ async function loadTextFile(file) {
     if (file.size > config.maxFileSize) {
         throw new Error(`${file.name} is ${formatBytes(file.size)}; pastes are limited to ${formatBytes(config.maxFileSize)}.`);
     }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    let text;
-    try {
-        // NUL bytes are valid UTF-8 but a sure sign of a binary file
-        if (bytes.includes(0)) throw new Error('binary');
-        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    } catch (err) {
-        throw new Error(`${file.name} isn't UTF-8 text. Upload it from the Files tab instead.`);
-    }
+    const text = decodeText(await file.arrayBuffer());
+    if (text === null) throw new Error(`${file.name} isn't UTF-8 text. Upload it from the Files tab instead.`);
     pasteContent.value = text;
     pasteFilename.value = file.name;
     setLanguage('');
@@ -296,10 +275,10 @@ async function loadTextFile(file) {
 export async function openInEditor(file) {
     try {
         await loadTextFile(file);
-        showPasteNotice('');
+        showMessage(pasteNotice, '');
         pasteContent.focus();
     } catch (err) {
-        showPasteNotice(err.message);
+        showMessage(pasteNotice, err.message);
     }
 }
 

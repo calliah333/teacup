@@ -1,64 +1,13 @@
 // Shared by the public pages (viewer, landing, confirmations): the theme
 // button, live expiry and views left, and copying.
+import { copyText } from './util.js';
+
 globalThis.Teacup = (() => {
-    const root = document.documentElement;
+    themeButton(document.getElementById('theme'));
 
-    // Theme: "light", "dark" or "system" in localStorage; absent means light.
-    // theme.js applied it before first paint.
-    const THEME_KEY = 'teacup-theme';
-    const THEMES = ['light', 'dark', 'system'];
-    const button = document.getElementById('theme');
-    const systemDark = matchMedia('(prefers-color-scheme: dark)');
-    const storedTheme = () => {
-        let theme = null;
-        try { theme = localStorage.getItem(THEME_KEY); } catch (err) {}
-        return THEMES.includes(theme) ? theme : 'light';
-    };
-    let theme = storedTheme();
-    const applyTheme = () => {
-        root.classList.toggle('dark', theme === 'dark' || (theme === 'system' && systemDark.matches));
-        if (!button) return;
-        for (const icon of button.querySelectorAll('svg')) icon.toggleAttribute('hidden', icon.dataset.theme !== theme);
-        button.title = `Theme: ${theme} (click to change)`;
-        button.setAttribute('aria-label', button.title);
-        button.hidden = false;
-    };
-    applyTheme();
-    button?.addEventListener('click', () => {
-        theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
-        try { localStorage.setItem(THEME_KEY, theme); } catch (err) {}
-        applyTheme();
-    });
-    systemDark.addEventListener('change', applyTheme);
-    addEventListener('storage', (e) => {
-        if (e.key !== THEME_KEY && e.key !== null) return;
-        theme = storedTheme();
-        applyTheme();
-    });
-
-    // Clipboard access needs https; the textarea works without.
-    const copy = async (text) => {
-        try {
-            await navigator.clipboard.writeText(text);
-            return true;
-        } catch (err) {
-            const focused = document.activeElement;
-            const area = document.createElement('textarea');
-            area.value = text;
-            area.setAttribute('readonly', '');
-            area.style.cssText = 'position:fixed;top:0;opacity:0';
-            document.body.append(area);
-            area.select();
-            let ok = false;
-            try { ok = document.execCommand('copy'); } catch (err) {}
-            area.remove();
-            focused?.focus({ preventScroll: true });
-            return ok;
-        }
-    };
     const copyFrom = async (btn, text) => {
         btn.dataset.label ??= btn.textContent;
-        btn.textContent = await copy(text) ? 'Copied' : 'Copy failed';
+        btn.textContent = await copyText(text) ? 'Copied' : 'Copy failed';
         clearTimeout(btn.copyTimer);
         btn.copyTimer = setTimeout(() => { btn.textContent = btn.dataset.label; }, 1500);
     };

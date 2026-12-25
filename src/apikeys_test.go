@@ -44,6 +44,7 @@ func withKey(t *testing.T, s *Server, token, method, path, body string) *httptes
 }
 
 func TestAPIKeyScopes(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	upKey, upToken := createTestKey(t, s, `{"name":"raycast"}`)
 	_, fullToken := createTestKey(t, s, `{"name":"script","scope":"full"}`)
@@ -86,6 +87,7 @@ func TestAPIKeyScopes(t *testing.T) {
 }
 
 func TestAPIKeyLifecycle(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	key, token := createTestKey(t, s, `{"name":"temp","ttl_seconds":3600}`)
 	if key.ExpiresAt.IsZero() {
@@ -140,6 +142,7 @@ func TestAPIKeyLifecycle(t *testing.T) {
 }
 
 func TestAPIKeyValidation(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	for _, body := range []string{`{"name":""}`, `{"name":"x","scope":"admin"}`, `{"name":"x","ttl_seconds":-1}`, `{"name":"` + strings.Repeat("a", 65) + `"}`} {
 		req := httptest.NewRequest(http.MethodPost, "/api/keys", strings.NewReader(body))

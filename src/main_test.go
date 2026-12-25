@@ -95,6 +95,7 @@ func upload(t *testing.T, s *Server, fields map[string]string, files ...testFile
 }
 
 func TestDownloadHeaders(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	tests := []struct {
 		name, content, disposition string
@@ -131,6 +132,7 @@ func TestDownloadHeaders(t *testing.T) {
 }
 
 func TestBasicAuth(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	try := func(user, pass string) int {
 		body, contentType := multipartBody(t, nil, testFile{name: "a.txt", content: "a"})
@@ -188,6 +190,7 @@ func TestBasicAuth(t *testing.T) {
 }
 
 func TestLogin(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	login := func(user, pass string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(map[string]string{"username": user, "password": pass})
@@ -205,6 +208,7 @@ func TestLogin(t *testing.T) {
 
 // Concurrent writers must not overwrite each other's records.
 func TestConcurrentURLWrites(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	shorten := func(code string) int {
 		body, _ := json.Marshal(map[string]string{"url": "https://example.com/", "custom_code": code})
@@ -257,6 +261,7 @@ func TestConcurrentURLWrites(t *testing.T) {
 }
 
 func TestRandomIDs(t *testing.T) {
+	t.Parallel()
 	for _, length := range []int{minHashLength, 7, defaultHashLength, shortCodeLength, maxHashLength} {
 		re := regexp.MustCompile(fmt.Sprintf(`^[a-z2-7]{%d}$`, length))
 		seen := make(map[string]bool)
@@ -289,6 +294,7 @@ func getCapabilities(t *testing.T, s *Server) map[string]any {
 }
 
 func TestCapabilities(t *testing.T) {
+	t.Parallel()
 	t.Run("defaults", func(t *testing.T) {
 		caps := getCapabilities(t, newTestServer(t, testConfig()))
 		want := map[string]any{
@@ -339,6 +345,7 @@ func TestCapabilities(t *testing.T) {
 }
 
 func TestUploadLimits(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	cfg.MaxFilesPerRequest = 2
 	cfg.MaxTTL = time.Hour
@@ -379,6 +386,7 @@ func TestUploadLimits(t *testing.T) {
 }
 
 func TestUploadRecordSaveFailure(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	// A directory in place of files.json makes every save fail.
 	filesJSON := filepath.Join(s.uploadDir, "files.json")
@@ -408,6 +416,7 @@ func TestUploadRecordSaveFailure(t *testing.T) {
 }
 
 func TestUploadBodyTooLarge(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	cfg.MaxFileSize = 1 << 10
 	cfg.MaxFilesPerRequest = 1
@@ -420,6 +429,7 @@ func TestUploadBodyTooLarge(t *testing.T) {
 }
 
 func TestChibisafeUpload(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	cfg.APIKey = "key"
 	cfg.MaxFileSize = 1 << 10
@@ -516,6 +526,7 @@ func shortenURL(t *testing.T, s *Server, body map[string]any) map[string]any {
 }
 
 func TestURLExpiry(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 
 	resp := shortenURL(t, s, map[string]any{"url": "https://example.com/", "custom_code": "forever"})
@@ -559,6 +570,7 @@ func patchFile(s *Server, hash string, body string) *httptest.ResponseRecorder {
 }
 
 func TestChangeFileExpiry(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	cfg.MaxTTL = 2 * time.Hour
 	s := newTestServer(t, cfg)
@@ -572,8 +584,15 @@ func TestChangeFileExpiry(t *testing.T) {
 		return resp.Files[0].Hash, resp.Files[0].Extension
 	}
 
+	timer := func(hash string) *time.Timer {
+		s.files.mu.RLock()
+		defer s.files.mu.RUnlock()
+		return s.files.timers[hash]
+	}
+
 	// Extending replaces the original timer instead of racing it.
-	extended, ext := upOne("1")
+	extended, ext := upOne("60")
+	original := timer(extended)
 	if rec := patchFile(s, extended, `{"ttl_seconds": 999999}`); rec.Code != http.StatusOK {
 		t.Fatalf("extend: status %d %s", rec.Code, rec.Body)
 	}
@@ -581,18 +600,39 @@ func TestChangeFileExpiry(t *testing.T) {
 	if left := time.Until(rec.expiry()); left < 2*time.Hour-time.Minute || left > 2*time.Hour {
 		t.Errorf("extension not capped at MAX_TTL: %v left", left)
 	}
+	// Stop reports whether the timer was still armed. It can't have fired
+	// within its minute, so false means the extension stopped it.
+	if original == nil || original.Stop() {
+		t.Error("extension left the original timer armed")
+	}
+	if timer(extended) == original {
+		t.Error("extension didn't schedule a new timer")
+	}
 
-	// Shortening schedules an earlier deletion.
+	// Shortening schedules an earlier deletion. Expiry is kept in whole
+	// seconds after upload and rounded down, so moving the upload time
+	// back 950ms makes {"ttl_seconds": 1} expire within ~50ms of the
+	// request instead of a full second later.
 	shortened, _ := upOne("3600")
+	s.files.update(shortened, func(f *FileRecord) { f.UploadTime = f.UploadTime.Add(-950 * time.Millisecond) })
 	if rec := patchFile(s, shortened, `{"ttl_seconds": 1}`); rec.Code != http.StatusOK {
 		t.Fatalf("shorten: status %d %s", rec.Code, rec.Body)
 	}
-	time.Sleep(1500 * time.Millisecond)
+	if rec, _ := s.files.get(shortened); time.Until(rec.expiry()) > time.Second {
+		t.Fatalf("shortened file expires in %v", time.Until(rec.expiry()))
+	}
+	onDisk := func() bool {
+		_, err := os.Stat(filepath.Join(s.uploadDir, shortened+ext))
+		return !os.IsNotExist(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); (s.files.has(shortened) || onDisk()) && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if s.files.has(shortened) {
 		t.Error("shortened file not deleted")
 	}
-	if _, err := os.Stat(filepath.Join(s.uploadDir, shortened+ext)); !os.IsNotExist(err) {
-		t.Errorf("shortened file still on disk: %v", err)
+	if onDisk() {
+		t.Error("shortened file still on disk")
 	}
 	if !s.files.has(extended) {
 		t.Error("extended file deleted by its original timer")
@@ -616,6 +656,7 @@ func TestChangeFileExpiry(t *testing.T) {
 }
 
 func TestViewLimit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		fields   map[string]string
@@ -626,6 +667,7 @@ func TestViewLimit(t *testing.T) {
 		{"max_views wins over burn", map[string]string{"burn": "true", "max_views": "3"}, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServer(t, testConfig())
 			code, resp := upload(t, s, tc.fields, testFile{name: "secret.png", content: "png"})
 			if code != http.StatusOK {
@@ -705,6 +747,7 @@ func TestViewLimit(t *testing.T) {
 }
 
 func TestInvalidMaxViews(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	for _, v := range []string{"0", "-1", "1001", "two", "1.5"} {
 		code, resp := upload(t, s, map[string]string{"max_views": v}, testFile{name: "a.txt", content: "a"})
@@ -719,6 +762,7 @@ func TestInvalidMaxViews(t *testing.T) {
 
 // Records from before view limits keep burning after reading.
 func TestLegacyBurnMigration(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	filePath := filepath.Join(s.uploadDir, "old.png")
 	if err := os.WriteFile(filePath, []byte("png"), 0644); err != nil {
@@ -760,6 +804,7 @@ func fileViews(s *Server, hash string) int {
 }
 
 func TestViewCounting(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	_, up := upload(t, s, nil, testFile{name: "a.txt", content: "hello"})
 	hash := up.Files[0].Hash
@@ -821,6 +866,7 @@ func TestViewCounting(t *testing.T) {
 }
 
 func TestClickCounting(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	shortenURL(t, s, map[string]any{"url": "https://example.com/", "custom_code": "busy"})
 	shortenURL(t, s, map[string]any{"url": "https://example.com/", "custom_code": "quiet"})
@@ -846,6 +892,7 @@ func TestClickCounting(t *testing.T) {
 }
 
 func TestStorageLimit(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	cfg.MaxStorage = 10
 	s := newTestServer(t, cfg)
@@ -883,6 +930,7 @@ func TestStorageLimit(t *testing.T) {
 
 // Uploads running at once can't overshoot the cap together.
 func TestStorageLimitConcurrent(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	cfg.MaxStorage = 10
 	s := newTestServer(t, cfg)
@@ -916,6 +964,7 @@ func getStats(t *testing.T, s *Server) map[string]any {
 }
 
 func TestStats(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	if rec := serve(s, httptest.NewRequest(http.MethodGet, "/api/stats", nil)); rec.Code != http.StatusUnauthorized {
 		t.Errorf("unauthenticated: status %d", rec.Code)
@@ -943,6 +992,7 @@ func TestStats(t *testing.T) {
 }
 
 func TestDeletionURL(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	cfg.APIKey = "key"
 	s := newTestServer(t, cfg)
@@ -991,6 +1041,7 @@ func createPaste(t *testing.T, s *Server, form url.Values) (int, map[string]any)
 }
 
 func TestPaste(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	content := "<script>alert(1)</script>\nline two\n"
 	code, resp := createPaste(t, s, url.Values{"content": {content}, "filename": {"../evil/main.go"}})
@@ -1066,6 +1117,7 @@ func sendPaste(s *Server, method, target, body string, header map[string]string)
 
 // CLI clients send the paste as the request body.
 func TestRawPaste(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	viewURL := regexp.MustCompile(`^http://example\.com/p/([a-z2-7]+)\n$`)
 	stored := func(t *testing.T, rec *httptest.ResponseRecorder) FileRecord {
@@ -1151,6 +1203,7 @@ func TestRawPaste(t *testing.T) {
 }
 
 func TestEncryptedPaste(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	const ciphertext = "q83vEjRWeJC-_0123456789abcdefABCDEFxyz"
 	code, resp := createPaste(t, s, url.Values{"content": {ciphertext}, "encrypted": {"true"}, "filename": {"secret.go"}})
@@ -1236,6 +1289,7 @@ func TestEnvConfig(t *testing.T) {
 }
 
 func TestHealthz(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 
 	if rec := serve(s, httptest.NewRequest(http.MethodGet, "/healthz", nil)); rec.Code != http.StatusOK || rec.Body.String() != "ok\n" {
@@ -1250,6 +1304,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestIndexSecurityHeaders(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	rec := serve(s, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK {
@@ -1267,6 +1322,7 @@ func TestIndexSecurityHeaders(t *testing.T) {
 }
 
 func TestLoginRateLimit(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	badBody := `{"username":"admin","password":"wrong"}`
 
@@ -1298,6 +1354,7 @@ func TestLoginRateLimit(t *testing.T) {
 }
 
 func TestLogoutRequiresPost(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	if rec := serve(s, httptest.NewRequest(http.MethodGet, "/logout", nil)); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET /logout: status %d, want 405", rec.Code)
@@ -1308,6 +1365,7 @@ func TestLogoutRequiresPost(t *testing.T) {
 }
 
 func TestViewLimitHeader(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	_, resp := createPaste(t, s, url.Values{"content": {"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo"}, "encrypted": {"true"}, "max_views": {"2"}})
 	raw, _ := url.Parse(fmt.Sprint(resp["raw_url"]))

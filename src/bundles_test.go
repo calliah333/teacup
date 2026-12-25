@@ -95,6 +95,7 @@ func readZip(t *testing.T, data []byte) map[string]string {
 }
 
 func TestBundleAPI(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	a, b := uploadOne(t, s, "a.txt", "aaa", nil), uploadOne(t, s, "b.txt", "bb", nil)
 	id := makeBundle(t, s, " Trip ", a, b, a)
@@ -130,6 +131,7 @@ func TestBundleAPI(t *testing.T) {
 }
 
 func TestBundleValidation(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	a := uploadOne(t, s, "a.txt", "a", nil)
 	paste := asOwner(s, http.MethodPut, "/paste?encrypted=true", "AAAA")
@@ -171,6 +173,7 @@ func TestBundleValidation(t *testing.T) {
 // Upload keys may bundle what they uploaded, and nothing else about
 // bundles or other files.
 func TestBundleAccess(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	_, up := createTestKey(t, s, `{"name":"up"}`)
 	_, other := createTestKey(t, s, `{"name":"other"}`)
@@ -208,6 +211,7 @@ func TestBundleAccess(t *testing.T) {
 }
 
 func TestBundlePage(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	img := uploadOne(t, s, "cat.png", "png", nil)
 	evil := uploadOne(t, s, `<b>"x".svg`, "<svg/>", nil)
@@ -278,6 +282,7 @@ func TestBundlePage(t *testing.T) {
 }
 
 func TestBundleZip(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	big := strings.Repeat("compress me ", 10000)
 	a := uploadOne(t, s, "a.txt", big, nil)
@@ -346,6 +351,7 @@ func (f *failingWriter) Write(p []byte) (int, error) {
 
 // A zip that can't be finished must abort the response, not end it cleanly.
 func TestBundleZipAborts(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	id := makeBundle(t, s, "", uploadOne(t, s, "a.png", strings.Repeat("x", 1<<20), nil))
 	defer func() {
@@ -357,6 +363,7 @@ func TestBundleZipAborts(t *testing.T) {
 }
 
 func TestZipEntryName(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"a.txt":              "a.txt",
 		"../../etc/passwd":   "passwd",
@@ -398,6 +405,7 @@ func TestZipEntryName(t *testing.T) {
 // Every way a file can go away takes it out of its bundles, and the last
 // one takes the bundle along.
 func TestBundleCleanup(t *testing.T) {
+	t.Parallel()
 	remove := map[string]func(t *testing.T, s *Server, hash string){
 		"API delete": func(t *testing.T, s *Server, hash string) {
 			asOwner(s, http.MethodDelete, "/api/files/"+hash, "")
@@ -421,6 +429,7 @@ func TestBundleCleanup(t *testing.T) {
 	}
 	for name, fn := range remove {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServer(t, testConfig())
 			a, b := uploadOne(t, s, "a.txt", "a", nil), uploadOne(t, s, "b.txt", "b", nil)
 			both, single := makeBundle(t, s, "", a, b), makeBundle(t, s, "", a)
@@ -445,6 +454,7 @@ func TestBundleCleanup(t *testing.T) {
 }
 
 func TestBundlePersistence(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	open := func() *Server {
 		s, err := NewServer(dir, testConfig())
@@ -499,6 +509,7 @@ func TestBundlePersistence(t *testing.T) {
 // Creating bundles, viewing them and removing their files at once must
 // neither deadlock nor leave a bundle without files behind.
 func TestBundleConcurrency(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	var hashes []string
 	for i := range 12 {

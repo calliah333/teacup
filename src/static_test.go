@@ -8,6 +8,7 @@ import (
 )
 
 func TestStaticAssets(t *testing.T) {
+	t.Parallel()
 	get := func(path, etag string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		if etag != "" {

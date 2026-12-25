@@ -23,6 +23,7 @@ func keyTotals(t *testing.T, s *Server, id string) (uploads, size int64) {
 }
 
 func TestKeyActivity(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := NewServer(dir, testConfig())
 	if err != nil {
@@ -115,6 +116,7 @@ func TestKeyActivity(t *testing.T) {
 // An upload whose key is revoked before the body has arrived finishes and
 // still belongs to the key.
 func TestKeyRevokedDuringUpload(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, testConfig())
 	key, token := createTestKey(t, s, `{"name":"slow"}`)
 	pr, pw := io.Pipe()

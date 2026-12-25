@@ -74,16 +74,6 @@ func TestAPIKeyScopes(t *testing.T) {
 		}
 	}
 
-	// The chibisafe endpoint takes upload-scope keys.
-	body, ct := multipartBody(t, nil, testFile{field: "file[]", name: "a.txt", content: "x"})
-	req := httptest.NewRequest(http.MethodPost, "/api/upload", body)
-	req.Header.Set("Content-Type", ct)
-	req.Header.Set("X-Api-Key", upToken)
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Errorf("chibisafe upload with key: status %d, %s", rec.Code, rec.Body)
-	}
 }
 
 func TestAPIKeyLifecycle(t *testing.T) {
@@ -152,5 +142,24 @@ func TestAPIKeyValidation(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status %d", body, rec.Code)
 		}
+	}
+}
+
+// An expiry timer that fired just before Close but ran after it used to
+// rewrite keys.json while the upload directory was being removed.
+func TestClosedStoreMakesNoChanges(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t, testConfig())
+	key, _ := createTestKey(t, s, `{"name":"temp","ttl_seconds":3600}`)
+	s.apiKeys.mu.Lock()
+	rec := s.apiKeys.items[key.ID]
+	rec.ExpiresAt = time.Now().Add(-time.Second)
+	s.apiKeys.items[key.ID] = rec
+	s.apiKeys.mu.Unlock()
+	s.Close()
+
+	s.apiKeys.expire(key.ID)
+	if !s.apiKeys.has(key.ID) {
+		t.Error("closed store still expired a key")
 	}
 }

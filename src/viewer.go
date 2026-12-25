@@ -49,6 +49,8 @@ main { width: auto; max-width: none; margin: 0; padding: 0; background: none; bo
 .btn, button.btn { font-size: .8125rem; font-weight: 400; padding: .25rem .625rem; border: 1px solid hsl(var(--input)); border-radius: .375rem; background: hsl(var(--background)); color: hsl(var(--foreground)); text-decoration: none; cursor: pointer; line-height: 1.5; }
 .btn:hover, button.btn:hover { background: hsl(var(--muted)); }
 button.btn[aria-pressed=true] { background: hsl(var(--secondary)); border-color: hsl(var(--muted-foreground)); font-weight: 500; }
+select.btn { max-width: 11rem; }
+select.btn:disabled { opacity: .6; cursor: default; }
 .modes { display: flex; }
 .modes .btn:first-child { border-radius: .375rem 0 0 .375rem; }
 .modes .btn:last-child { border-radius: 0 .375rem .375rem 0; margin-left: -1px; }
@@ -136,9 +138,12 @@ var pasteTmpl = newPageTmpl("paste", `{{define "head"}}<!DOCTYPE html>
 {{if .Highlight}}<script src="`+hljsScript+`" integrity="`+hljsScriptSRI+`" crossorigin="anonymous" nonce="{{.Nonce}}" defer></script>{{end}}
 <style>`+pasteStyle+`</style></head>
 <body>{{template "pageHeader"}}<main>
-<div class="bar"><h1 id="name" title="{{.Title}}">{{.Title}}</h1><span class="meta"><span id="meta">{{.Meta}}</span><span id="lang"></span> · {{template "fileStatus" .Status}}</span>
+<div class="bar"><h1 id="name" title="{{.Title}}">{{.Title}}</h1><span class="meta"><span id="meta">{{.Meta}}</span> · {{template "fileStatus" .Status}}</span>
 <div class="actions" id="actions"{{if .Encrypted}} hidden{{end}}>
 <div class="modes" id="modes" role="group" aria-label="View" hidden><button type="button" class="btn" id="rendered" aria-pressed="false">Rendered</button><button type="button" class="btn" id="source" aria-pressed="true">Source</button></div>
+<select class="btn" id="language" aria-label="Language" title="Language used for highlighting" disabled><option value="">Auto</option>
+{{- range .Languages}}<option value="{{.Name}}" data-exts="{{.ExtList}}">{{.Label}}</option>{{end}}</select>
+<button type="button" class="btn" id="save-language" hidden>Save for everyone</button>
 <button type="button" class="btn" id="wrap" aria-pressed="false">Wrap</button>
 <button type="button" class="btn" id="copy">Copy</button>
 {{if .DownloadURL}}<a class="btn" id="download" href="{{.DownloadURL}}">Download</a>{{else}}<button type="button" class="btn" id="download">Download</button>{{end}}
@@ -159,7 +164,8 @@ var pasteTmpl = newPageTmpl("paste", `{{define "head"}}<!DOCTYPE html>
 type pasteView struct {
 	Title, Meta, Notice, RawURL, DownloadURL, Nonce string
 	RevealNotice, RevealLabel                       string // encrypted, view-limited pastes
-	Digits                                          int    // width of the largest line number
+	Languages                                       []language
+	Digits                                          int // width of the largest line number
 	Highlight, Encrypted                            bool
 	Status                                          fileStatus
 	Config                                          pasteConfig
@@ -167,7 +173,9 @@ type pasteView struct {
 
 // pasteConfig is handed to the page script as JSON.
 type pasteConfig struct {
-	Language     string `json:"language"` // highlight.js name from the extension; empty = auto-detect
+	Hash         string `json:"hash"`     // empty when the language can't be saved
+	Language     string `json:"language"` // the chosen one; empty = go by the filename
+	FromName     string `json:"fromName"` // language of the extension; empty = auto-detect
 	Lines        int    `json:"lines"`    // unknown (0) for encrypted pastes until decrypted
 	ChunkLines   int    `json:"chunkLines"`
 	MaxHighlight int    `json:"maxHighlight"`
@@ -212,22 +220,21 @@ func renderPaste(w http.ResponseWriter, rec FileRecord, f *os.File, st pasteStat
 		return
 	}
 
-	language := strings.ToLower(strings.TrimPrefix(rec.ext(), "."))
-	if language == "txt" || language == "text" {
-		language = ""
-	}
-
+	fromName := languageFromName(rec.ext())
 	nonce := randomID(26)
 	raw := "/" + rec.Hash + rec.ext()
 	view := pasteView{
 		Title:     rec.Filename,
 		Meta:      countLines(lines) + " · " + formatBytes(size),
 		Nonce:     nonce,
+		Languages: languages,
 		Digits:    len(strconv.Itoa(lines)),
 		Highlight: size <= maxHighlightBytes,
 		Status:    newFileStatus(rec),
 		Config: pasteConfig{
-			Language:     language,
+			Hash:         rec.Hash,
+			Language:     rec.Language,
+			FromName:     fromName,
 			Lines:        lines,
 			ChunkLines:   pasteChunkLines,
 			MaxHighlight: maxHighlightBytes,
@@ -241,6 +248,7 @@ func renderPaste(w http.ResponseWriter, rec FileRecord, f *os.File, st pasteStat
 	case st.Deleted:
 		view.Notice = deletedNotice
 		view.Status = fileStatus{Deleted: true}
+		view.Config.Hash = ""
 	case st.Limited:
 		view.Notice = viewsLeftNotice(st.ViewsLeft)
 	default:
@@ -269,6 +277,20 @@ func renderPaste(w http.ResponseWriter, rec FileRecord, f *os.File, st pasteStat
 	if err := pasteTmpl.ExecuteTemplate(w, "tail", view); err != nil {
 		log.Printf("Error rendering paste %s: %v", rec.Hash, err)
 	}
+}
+
+// languageFromName is the language an extension stands for. Pastes without a
+// name are .txt, so that one is left to detection; other extensions that
+// aren't known mean plain text. viewer.js does the same for encrypted pastes.
+func languageFromName(ext string) string {
+	ext = strings.ToLower(ext)
+	if ext == "" || ext == ".txt" || ext == ".text" {
+		return ""
+	}
+	if name, ok := languageForExt(ext); ok {
+		return name
+	}
+	return plainText
 }
 
 // writeChunksStream streams r as escaped text in chunks of pasteChunkLines
@@ -382,6 +404,7 @@ func renderEncryptedPaste(w http.ResponseWriter, rec FileRecord, st pasteState) 
 		Title:     "Encrypted paste",
 		Meta:      "End-to-end encrypted",
 		Nonce:     nonce,
+		Languages: languages,
 		Digits:    1,
 		Highlight: true, // the size is unknown until decrypted
 		Encrypted: true,

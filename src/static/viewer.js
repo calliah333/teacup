@@ -185,7 +185,6 @@ const setMode = (mode) => {
 	$('md').hidden = !rendered;
 	$('code').hidden = rendered;
 	$('wrap').hidden = rendered;
-	$('lang').hidden = rendered;
 	$('rendered').setAttribute('aria-pressed', rendered);
 	$('source').setAttribute('aria-pressed', !rendered);
 	if (rendered) return;
@@ -196,17 +195,20 @@ const setMode = (mode) => {
 $('rendered').addEventListener('click', () => setMode('rendered'));
 $('source').addEventListener('click', () => setMode('source'));
 
+// syncModes offers the rendered view for Markdown only.
+const isMarkdown = () => (picker.value || fromName) === 'markdown';
+const syncModes = () => {
+	$('modes').hidden = !isMarkdown();
+	const tooLarge = getSize() > MAX_MARKDOWN;
+	$('rendered').disabled = tooLarge;
+	$('rendered').title = tooLarge ? 'Too large to render' : '';
+	if (!isMarkdown() && $('code').hidden) setMode('source');
+};
 // start shows the paste once its chunks are in the page. Markdown opens
 // rendered unless the link points at lines.
 const start = () => {
-	const markdown = /\.(?:md|markdown)$/i.test(filename);
-	$('modes').hidden = !markdown;
-	if (markdown && getSize() > MAX_MARKDOWN) {
-		$('rendered').disabled = true;
-		$('rendered').title = 'Too large to render';
-		return setMode('source');
-	}
-	setMode(markdown && !parseLines() ? 'rendered' : 'source');
+	syncModes();
+	setMode(isMarkdown() && !$('rendered').disabled && !parseLines() ? 'rendered' : 'source');
 };
 // Rendering builds every element at once, so huge files stay source only.
 const MAX_MARKDOWN = 512 * 1024;
@@ -216,30 +218,76 @@ const getSize = () => {
 	return size;
 };
 
-// highlight sets hl for text, unless highlighting doesn't apply. lang is a
-// highlight.js name or alias; empty means auto-detect.
-const highlight = (src, lang) => {
-	if (!window.hljs || src.length > cfg.maxHighlight || new TextEncoder().encode(src).length > cfg.maxHighlight) return;
-	let language = lang, detected = false;
-	if (!language) {
-		// Detection runs every grammar, so a prefix is enough and much cheaper.
-		const cut = src.length > 32768 ? src.lastIndexOf('\n', 32768) + 1 || 32768 : src.length;
-		const guess = hljs.highlightAuto(src.slice(0, cut));
-		if (!guess.language || guess.relevance < 5) return;
-		language = guess.language;
-		detected = true;
-	}
-	const def = hljs.getLanguage(language);
-	if (!def) return;
-	$('lang').textContent = ' · ' + def.name + (detected ? ' (detected)' : '');
-	// innerHTML would turn a CR (from CRLF text) into a line break.
-	hl = splitLines(hljs.highlight(src, {language, ignoreIllegals: true}).value.replace(/\r/g, '&#13;'));
+// The language menu. Its first option, with no value, is what the page picks
+// by itself: the filename's language, or a guess when that says nothing.
+const picker = $('language');
+const saveBtn = $('save-language');
+const autoOption = picker.options[0];
+let fromName = cfg.fromName;
+let savedLanguage = cfg.language;
+picker.value = cfg.language;
+
+const redraw = () => {
 	for (let k = 0; k < chunks.length; k++) {
 		if (!chunks[k].classList.contains('rows')) continue;
 		chunks[k].classList.remove('rows');
 		expand(k);
 	}
 };
+// guess names the language of src, or plain text when nothing fits well.
+// Detection runs every grammar, so a prefix is enough and much cheaper.
+let guessed = null;
+const guess = (src) => {
+	if (guessed) return guessed;
+	const cut = src.length > 32768 ? src.lastIndexOf('\n', 32768) + 1 || 32768 : src.length;
+	const found = hljs.highlightAuto(src.slice(0, cut));
+	return guessed = found.language && found.relevance >= 5 ? found.language : 'plaintext';
+};
+const labelOf = (name) => [...picker.options].find((o) => o.value === name)?.textContent ?? hljs.getLanguage(name)?.name ?? name;
+// highlight colors the text as the menu says.
+const highlight = () => {
+	const src = getText();
+	const tooLarge = src.length > cfg.maxHighlight || new TextEncoder().encode(src).length > cfg.maxHighlight;
+	if (!window.hljs || tooLarge) {
+		picker.title = tooLarge ? 'Too large to highlight' : "Highlighting couldn't be loaded";
+		return;
+	}
+	picker.disabled = false;
+	const auto = fromName || guess(src);
+	autoOption.textContent = `Auto (${labelOf(auto)})`;
+	const language = picker.value || auto;
+	const had = hl;
+	// innerHTML would turn a CR (from CRLF text) into a line break.
+	hl = language === 'plaintext' || !hljs.getLanguage(language) ? null
+		: splitLines(hljs.highlight(src, {language, ignoreIllegals: true}).value.replace(/\r/g, '&#13;'));
+	if (hl || had) redraw();
+};
+picker.addEventListener('change', async () => {
+	highlight();
+	syncModes();
+	saveBtn.hidden = true;
+	saveBtn.textContent = 'Save for everyone';
+	if (!cfg.hash || picker.value === savedLanguage) return;
+	// Only whoever manages the files can change what others see.
+	const res = await fetch('/check-auth', {cache: 'no-store'}).catch(() => null);
+	const signedIn = res?.ok && (await res.json()).authenticated;
+	saveBtn.hidden = !signedIn || picker.value === savedLanguage;
+});
+saveBtn.addEventListener('click', async () => {
+	const language = picker.value;
+	saveBtn.disabled = true;
+	const res = await fetch('/api/files/' + cfg.hash, {
+		method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({language}),
+	}).catch(() => null);
+	saveBtn.disabled = false;
+	if (!res?.ok) {
+		saveBtn.textContent = "Couldn't save, try again";
+		return;
+	}
+	savedLanguage = language;
+	saveBtn.hidden = picker.value === savedLanguage;
+	picker.focus();
+});
 // highlight.js is the last deferred script, so it has loaded, or failed to,
 // when the document is done. The text is shown without waiting for it.
 const whenLoaded = new Promise((done) => {
@@ -271,7 +319,7 @@ const splitLines = (html) => {
 
 if (!cfg.encrypted) {
 	start();
-	whenLoaded.then(() => { if (window.hljs) highlight(getText(), cfg.language); });
+	whenLoaded.then(highlight);
 	return;
 }
 
@@ -353,14 +401,18 @@ const open = async (cryptoKey, method) => {
 	$('name').title = title;
 	document.title = title + ' · teacup';
 	const dot = filename.lastIndexOf('.');
-	let ext = dot < 0 ? '' : filename.slice(dot + 1).toLowerCase();
-	if (ext === 'txt' || ext === 'text') ext = '';
+	const ext = dot < 0 ? '' : filename.slice(dot + 1).toLowerCase();
+	// Same as languageFromName in viewer.go.
+	fromName = !ext || ext === 'txt' || ext === 'text' ? ''
+		: [...picker.options].find((o) => o.dataset.exts?.split(' ').includes(ext))?.value ?? 'plaintext';
+	picker.value = typeof payload.language === 'string' ? payload.language : '';
+	if (picker.selectedIndex < 0) picker.value = '';
 	const text = payload.content;
 	chunk(text);
 	$('meta').textContent = 'Encrypted · ' + total + (total === 1 ? ' line · ' : ' lines · ') + formatBytes(new TextEncoder().encode(text).length);
 	$('actions').hidden = false;
 	start();
-	whenLoaded.then(() => highlight(text, ext));
+	whenLoaded.then(highlight);
 };
 
 (async () => {

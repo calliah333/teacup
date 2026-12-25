@@ -1005,7 +1005,7 @@ func TestPaste(t *testing.T) {
 
 	rec := serve(s, httptest.NewRequest(http.MethodGet, view.Path, nil))
 	page := rec.Body.String()
-	if rec.Code != http.StatusOK || strings.Contains(page, "<script>alert") || !strings.Contains(page, "&lt;script&gt;alert(1)") || !strings.Contains(page, `"language":"go"`) {
+	if rec.Code != http.StatusOK || strings.Contains(page, "<script>alert") || !strings.Contains(page, "&lt;script&gt;alert(1)") || !strings.Contains(page, `"fromName":"go"`) {
 		t.Errorf("view: status %d\n%s", rec.Code, page)
 	}
 	if !strings.Contains(page, `"lines":2`) {

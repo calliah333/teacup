@@ -1,6 +1,6 @@
 // The Text tab's editor: languages, size counter, drafts, Tab handling and
 // loading dropped files.
-import { $, CAN_ENCRYPT, config, escapeHtml, formatBytes } from './util.js';
+import { $, CAN_ENCRYPT, config, formatBytes } from './util.js';
 
 const pasteContent = $('pasteContent');
 const pasteFilename = $('pasteFilename');
@@ -10,51 +10,45 @@ const pasteStats = $('pasteStats');
 const pasteNotice = $('pasteNotice');
 const submitBtn = $('pasteBtn');
 
-// Paste languages as [extension, label]; the viewer highlights by the filename's extension
-const PASTE_LANGUAGES = [
-    ['txt', 'Plain text'], ['sh', 'Bash / Shell'], ['c', 'C'], ['cpp', 'C++'], ['cs', 'C#'],
-    ['css', 'CSS'], ['diff', 'Diff'], ['go', 'Go'], ['graphql', 'GraphQL'], ['html', 'HTML'],
-    ['ini', 'INI'], ['java', 'Java'], ['js', 'JavaScript'], ['json', 'JSON'], ['kt', 'Kotlin'],
-    ['lua', 'Lua'], ['md', 'Markdown'], ['pl', 'Perl'], ['php', 'PHP'], ['py', 'Python'],
-    ['r', 'R'], ['rb', 'Ruby'], ['rs', 'Rust'], ['scss', 'SCSS'], ['sql', 'SQL'],
-    ['swift', 'Swift'], ['toml', 'TOML'], ['ts', 'TypeScript'], ['xml', 'XML'], ['yaml', 'YAML'],
-];
-// Other extensions of the same languages, so typed filenames still select them
-const LANGUAGE_ALIASES = {
-    bash: 'sh', zsh: 'sh', h: 'c', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', htm: 'html',
-    mjs: 'js', cjs: 'js', jsx: 'js', tsx: 'ts', markdown: 'md', yml: 'yaml',
-    text: 'txt', log: 'txt', patch: 'diff', py3: 'py',
-};
-const PASTE_LANGUAGE_EXTS = new Set(PASTE_LANGUAGES.map(([ext]) => ext));
-// "Other" stays out of the list but shows when the filename has an unknown extension
-pasteLanguage.innerHTML = `<option value="" hidden>Other</option>` +
-    PASTE_LANGUAGES.map(([ext, label]) => `<option value="${ext}">${escapeHtml(label)}</option>`).join('');
-pasteLanguage.value = 'txt';
+// The options come from the server. The first, with no value, leaves the
+// language to the filename, or to the viewer's detection without one.
+const autoOption = pasteLanguage.options[0];
 
-function filenameExtension(name) {
+function languageOf(name) {
     const dot = name.lastIndexOf('.');
-    return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+    const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+    // The server names pastes .txt by default, so that says nothing about them
+    if (!ext || ext === 'txt' || ext === 'text') return null;
+    return [...pasteLanguage.options].find(o => o.dataset.exts?.split(' ').includes(ext))?.textContent ?? 'Plain text';
 }
 
-// Select the language matching the filename; no extension means the server's .txt
+// The menu says what "auto" means for the filename, and the filename's
+// placeholder what an unnamed paste will be called
 function syncLanguage() {
-    const ext = filenameExtension(pasteFilename.value.trim());
-    if (!ext) {
-        pasteLanguage.value = 'txt';
-        return;
-    }
-    const language = LANGUAGE_ALIASES[ext] || ext;
-    pasteLanguage.value = PASTE_LANGUAGE_EXTS.has(language) ? language : '';
+    const label = languageOf(pasteFilename.value.trim());
+    autoOption.textContent = label ? `Auto (${label})` : 'Auto-detect';
+    pasteFilename.placeholder = defaultFilename();
 }
 
-// Choosing a language sets or replaces the filename's extension
+function defaultFilename() {
+    return `paste.${pasteLanguage.selectedOptions[0]?.dataset.exts?.split(' ')[0] || 'txt'}`;
+}
+
+export function setLanguage(value) {
+    pasteLanguage.value = value;
+    if (pasteLanguage.selectedIndex < 0) pasteLanguage.value = '';
+    syncLanguage();
+}
+
+// What to submit: a chosen language also names a paste that has no filename
+export function pasteMeta() {
+    const language = pasteLanguage.value;
+    return { language, filename: pasteFilename.value.trim() || (language ? defaultFilename() : '') };
+}
+
 pasteLanguage.addEventListener('change', () => {
-    const ext = pasteLanguage.value;
-    if (!ext) return;
-    const name = pasteFilename.value.trim();
-    const dot = name.lastIndexOf('.');
-    const base = (dot > 0 ? name.slice(0, dot) : name) || 'paste';
-    pasteFilename.value = `${base}.${ext}`;
+    syncLanguage();
+    updatePasteStatsSoon();
     saveDraftSoon();
 });
 pasteFilename.addEventListener('input', () => {
@@ -96,9 +90,9 @@ function measureText(text) {
 }
 
 // Size of the base64url content field the server stores for an encrypted paste:
-// iv || AES-GCM(JSON {filename, content}) || tag
-function encryptedPayloadSize(filename, contentJsonLength) {
-    const wrapper = new TextEncoder().encode(`{"filename":${JSON.stringify(filename)},"content":""}`).length;
+// iv || AES-GCM(JSON {filename, language, content}) || tag
+function encryptedPayloadSize({ filename, language }, contentJsonLength) {
+    const wrapper = new TextEncoder().encode(JSON.stringify({ filename, language, content: '' })).length;
     return Math.ceil((12 + wrapper + contentJsonLength + 16) * 4 / 3);
 }
 
@@ -112,7 +106,7 @@ export function setPasteBusy(value) {
 export function updatePasteStats() {
     const { bytes, json, lines } = measureText(pasteContent.value);
     const encrypted = pasteEncrypt.checked;
-    const size = encrypted ? encryptedPayloadSize(pasteFilename.value.trim(), json) : bytes;
+    const size = encrypted ? encryptedPayloadSize(pasteMeta(), json) : bytes;
     const over = size > config.maxFileSize;
     let text = `${lines} ${lines === 1 ? 'line' : 'lines'} · ${formatBytes(bytes)}`;
     if (encrypted && bytes > 0) text += ` (${formatBytes(size)} encrypted)`;
@@ -192,10 +186,7 @@ export function restoreDraft() {
     if (!draft || typeof draft !== 'object') return false;
     pasteContent.value = typeof draft.content === 'string' ? draft.content : '';
     pasteFilename.value = typeof draft.filename === 'string' ? draft.filename : '';
-    syncLanguage();
-    if (typeof draft.language === 'string' && PASTE_LANGUAGE_EXTS.has(draft.language)) {
-        pasteLanguage.value = draft.language;
-    }
+    setLanguage(typeof draft.language === 'string' ? draft.language : '');
     return pasteContent.value !== '';
 }
 
@@ -296,7 +287,7 @@ async function loadTextFile(file) {
     }
     pasteContent.value = text;
     pasteFilename.value = file.name;
-    syncLanguage();
+    setLanguage('');
     updatePasteStats();
     saveDraft();
 }
@@ -324,7 +315,7 @@ function syncEncryptHint() {
 pasteEncrypt.addEventListener('change', syncEncryptHint);
 
 // End-to-end encryption (see the paste viewer for the matching decryption):
-// AES-GCM-256 over JSON {filename, content}; stored as base64url(iv || ciphertext),
+// AES-GCM-256 over JSON {filename, language, content}; stored as base64url(iv || ciphertext),
 // with the key only in the share link's fragment
 function base64url(bytes) {
     let binary = '';
@@ -334,11 +325,11 @@ function base64url(bytes) {
     return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export async function encryptPaste(filename, content) {
+export async function encryptPaste({ filename, language }, content) {
     const rawKey = crypto.getRandomValues(new Uint8Array(32));
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt']);
-    const plaintext = new TextEncoder().encode(JSON.stringify({ filename, content }));
+    const plaintext = new TextEncoder().encode(JSON.stringify({ filename, language, content }));
     const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext));
     const payload = new Uint8Array(iv.length + ciphertext.length);
     payload.set(iv);

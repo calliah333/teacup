@@ -90,7 +90,8 @@
                         <textarea id="pasteContent" rows="10" spellcheck="false" aria-label="Paste content" aria-describedby="pasteKeysHint" placeholder="Paste or type text, or drop a text file here" class="field w-full resize-y py-2 font-mono" style="tab-size: 4"></textarea>
                         <div class="flex flex-wrap items-center gap-2 sm:gap-3">
                             <input id="pasteFilename" type="text" placeholder="paste.txt" aria-label="Filename (optional)" autocapitalize="none" spellcheck="false" class="field w-full font-mono sm:w-56">
-                            <select id="pasteLanguage" aria-label="Language" class="field w-36"></select>
+                            <select id="pasteLanguage" aria-label="Language" class="field w-44"><option value="">Auto-detect</option>
+                                {{- range .Languages}}<option value="{{.Name}}" data-exts="{{.ExtList}}">{{.Label}}</option>{{end}}</select>
                             <label id="pasteEncryptLabel" class="inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm"><input id="pasteEncrypt" type="checkbox" class="check">Encrypt</label>
                             <span id="pasteEncryptUnavailable" class="hint hidden">Needs HTTPS</span>
                             <span id="pasteStats" class="ml-auto text-xs tabular-nums text-muted-foreground"></span>

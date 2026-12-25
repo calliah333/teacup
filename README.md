@@ -94,7 +94,7 @@ Images and `.txt` files open in the browser; add `?dl=1` to a file URL to downlo
 
 ## Pastes
 
-`POST /paste` stores text and returns a link to a viewer page with line numbers, syntax highlighting (picked from the filename's extension) and a copy button:
+`POST /paste` stores text and returns a link to a viewer page with line numbers, syntax highlighting and a copy button:
 
 ```sh
 curl -u username:password -F 'content=<main.go' -F filename=main.go https://your-host/paste
@@ -105,6 +105,10 @@ curl -u username:password -F 'content=<main.go' -F filename=main.go https://your
 ```
 
 `filename` defaults to `paste.txt`. `raw_url` always serves the paste as plain text. Pastes take the same `ttl_seconds`, `permanent`, `max_views` and `burn` fields as uploads and count against `MAX_FILE_SIZE_MB`. Content must be UTF-8. The web UI has a Text tab for this.
+
+`language` sets the highlighting: a name or extension such as `python`, `py` or `plaintext`. Without it, the filename's extension decides, and `.txt` pastes are guessed from their content. To stop a log or config file being mistaken for code, send `language=plaintext`. The Text tab has the same choice.
+
+Every paste's viewer has a language menu for when the highlighting is still wrong. It changes only your own view; when you're signed in, **Save for everyone** stores it with the paste (`PATCH /api/files/<hash>` with `{"language": "go"}`, or `"auto"` to undo it). An encrypted paste keeps its language inside the ciphertext, so it can't be changed for everyone later.
 
 Highlighting loads highlight.js from cdnjs (pinned with subresource integrity) and is skipped for pastes over 256 KB.
 
@@ -121,7 +125,7 @@ Clicking a line number links to that line (`#L12`) and shift-clicking another se
 ```sh
 curl -u username:password -T main.go https://your-host/paste/          # curl appends the file name
 git diff | curl -u username:password -T - https://your-host/paste/changes.diff
-dmesg | curl -u username:password -T - 'https://your-host/paste?ttl_seconds=600&max_views=1'
+dmesg | curl -u username:password -T - 'https://your-host/paste?ttl_seconds=600&max_views=1&language=plaintext'
 ```
 
 ```

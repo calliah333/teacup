@@ -26,7 +26,8 @@ const (
 // (or a content file part). CLI clients send it as the body of a PUT, or of
 // a POST without a form Content-Type, with options in the query string;
 // they get the view URL as plain text unless they accept JSON. The
-// filename, from the path or the filename field, picks syntax highlighting.
+// language field picks syntax highlighting; without it the filename, from
+// the path or the filename field, does.
 func (s *Server) pasteHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
 		w.Header().Set("Allow", "POST, PUT")
@@ -72,6 +73,16 @@ func (s *Server) pasteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	opts.paste = true
 	opts.encrypted = formBool(r, "encrypted")
+	language, ok := parseLanguage(r.FormValue("language"))
+	if !ok {
+		fail(&uploadFailure{http.StatusBadRequest, "Unknown language"})
+		return
+	}
+	if opts.encrypted && language != "" {
+		fail(&uploadFailure{http.StatusBadRequest, "The language of an encrypted paste belongs in its encrypted content"})
+		return
+	}
+	opts.language = language
 	filename := pasteFilename(cmp.Or(r.PathValue("filename"), r.FormValue("filename")))
 	if opts.encrypted {
 		if !isBase64URL(content) {

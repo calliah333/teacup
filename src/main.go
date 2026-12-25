@@ -168,7 +168,7 @@ func (s *Server) indexHandler(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Security-Policy", indexCSP)
-	indexTmpl.Execute(w, nil)
+	indexTmpl.Execute(w, map[string]any{"Languages": languages})
 }
 
 func (s *Server) healthzHandler(w http.ResponseWriter, r *http.Request) {

@@ -3,7 +3,7 @@ import { $, api, CAN_ENCRYPT, config, escapeHtml, formatBytes, ownLink, plural, 
 import { itemKey, reload } from './data.js';
 import { releaseKey } from './trash.js';
 import { addCard, announceLink, clearResults, renderCard, renderRow } from './results.js';
-import { clearDraft, encryptPaste, openInEditor, restoreDraft, setPasteBusy, updatePasteStats } from './editor.js';
+import { clearDraft, encryptPaste, openInEditor, pasteMeta, restoreDraft, setLanguage, setPasteBusy, updatePasteStats } from './editor.js';
 import { expiryPicker, viewsPicker } from './options.js';
 import { toast } from './ui.js';
 import { ICONS, fileType, typeIcon } from './icons.js';
@@ -320,7 +320,8 @@ async function createPaste() {
     if (pasting || updatePasteStats().over) return;
     const options = readOptions();
     if (!options) return;
-    const filename = $('pasteFilename').value.trim();
+    const meta = pasteMeta();
+    const { filename, language } = meta;
     const encrypted = $('pasteEncrypt').checked;
 
     showFormError('');
@@ -331,13 +332,14 @@ async function createPaste() {
         const body = new URLSearchParams(options);
         let key = '';
         if (encrypted) {
-            const sealed = await encryptPaste(filename, content);
+            const sealed = await encryptPaste(meta, content);
             body.append('content', sealed.content);
             body.append('encrypted', 'true');
             key = `#${sealed.key}`;
         } else {
             body.append('content', content);
             if (filename) body.append('filename', filename);
+            if (language) body.append('language', language);
         }
         const paste = await api('/paste', { method: 'POST', body });
         const link = ownLink(paste.page_url || paste.url) + key;
@@ -359,7 +361,7 @@ async function createPaste() {
         if (input.value === content) {
             input.value = '';
             $('pasteFilename').value = '';
-            $('pasteLanguage').value = 'txt';
+            setLanguage('');
             clearDraft();
         }
         announceLink(link, item, 'Paste created');

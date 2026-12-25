@@ -43,6 +43,9 @@ type FileRecord struct {
 	// Encrypted files hold ciphertext that only the browser can read, with
 	// the key from the link's fragment (pastes) or a password (other files).
 	Encrypted bool `json:"encrypted,omitempty"`
+	// Language is what the paste was said to be, a name from languages.
+	// Empty leaves it to the filename, or to detection for .txt.
+	Language string `json:"language,omitempty"`
 	// DeleteTokenHash is the hex SHA-256 of the token in the deletion URL.
 	// Files uploaded before deletion URLs existed have none.
 	DeleteTokenHash string `json:"delete_token_sha256,omitempty"`
@@ -166,6 +169,7 @@ type fileOptions struct {
 	maxViews  int // zero means unlimited
 	paste     bool
 	encrypted bool
+	language  string
 }
 
 func formBool(r *http.Request, name string) bool {
@@ -292,6 +296,7 @@ func (s *Server) storeFile(r *http.Request, filename string, size int64, src io.
 		MaxViews:        opts.maxViews,
 		Paste:           opts.paste,
 		Encrypted:       opts.encrypted,
+		Language:        opts.language,
 		DeleteTokenHash: tokenHash(token),
 		KeyID:           requestKeyID(r),
 	}
@@ -695,6 +700,7 @@ type fileInfo struct {
 	MaxViews     int       `json:"max_views"` // 0 means unlimited
 	Paste        bool      `json:"paste"`
 	Encrypted    bool      `json:"encrypted"`
+	Language     string    `json:"language,omitempty"` // pastes with a chosen one
 	URL          string    `json:"url"`
 	PageURL      string    `json:"page_url"`
 	ViewURL      string    `json:"view_url"`
@@ -714,6 +720,7 @@ func newFileInfo(rec FileRecord, now time.Time) fileInfo {
 		MaxViews:   rec.MaxViews,
 		Paste:      rec.Paste,
 		Encrypted:  rec.Encrypted,
+		Language:   rec.Language,
 		URL:        "/" + rec.Hash + rec.ext(),
 		KeyID:      rec.KeyID,
 		PageURL:    rec.pagePath(),
@@ -774,14 +781,16 @@ func (s *Server) deleteFileHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // updateFileHandler sets a file's expiry: {"permanent": true} keeps it
-// forever, {"ttl_seconds": N} expires it N seconds from now.
+// forever, {"ttl_seconds": N} expires it N seconds from now. For pastes,
+// {"language": "go"} sets the highlighting, alone or along with the expiry.
 func (s *Server) updateFileHandler(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, message string) {
 		writeJSON(w, status, map[string]any{"success": false, "error": message})
 	}
 	var req struct {
-		TTLSeconds int64 `json:"ttl_seconds"`
-		Permanent  bool  `json:"permanent"`
+		TTLSeconds int64   `json:"ttl_seconds"`
+		Permanent  bool    `json:"permanent"`
+		Language   *string `json:"language"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -792,13 +801,33 @@ func (s *Server) updateFileHandler(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Permanent files are not allowed")
 		return
 	}
-	if !req.Permanent && req.TTLSeconds <= 0 {
-		fail(http.StatusBadRequest, "Set ttl_seconds or permanent")
+	setExpiry := req.Permanent || req.TTLSeconds > 0
+	if !setExpiry && req.Language == nil {
+		fail(http.StatusBadRequest, "Set ttl_seconds, permanent or language")
 		return
+	}
+	var language string
+	if req.Language != nil {
+		var ok bool
+		if language, ok = parseLanguage(*req.Language); !ok {
+			fail(http.StatusBadRequest, "Unknown language")
+			return
+		}
+		rec, found := s.files.get(r.PathValue("hash"))
+		if found && (!rec.Paste || rec.Encrypted) {
+			fail(http.StatusBadRequest, "Only pastes that aren't encrypted have a language")
+			return
+		}
 	}
 
 	now := time.Now()
 	rec, found, err := s.files.update(r.PathValue("hash"), func(f *FileRecord) {
+		if req.Language != nil {
+			f.Language = language
+		}
+		if !setExpiry {
+			return
+		}
 		f.Permanent = req.Permanent
 		f.TTLSeconds = 0
 		if !req.Permanent {

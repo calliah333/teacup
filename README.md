@@ -74,7 +74,7 @@ Use HTTP Basic Auth with the configured credentials and the `file` field:
 curl -u username:password -F 'file=@./path/to/file' https://your-host/upload
 ```
 
-The JSON response includes the downloadable URL and a `deletion_url` for each file. Multiple files are supported with repeated `-F file=@...` arguments.
+The JSON response includes the downloadable `url`, the [`page_url`](#file-pages) to share with people and a `deletion_url` for each file. Multiple files are supported with repeated `-F file=@...` arguments.
 
 The curl command shown in the web UI uses temporary credentials that expire after 5 minutes and only work on `/upload`, `/paste` and `/paste/<name>`.
 
@@ -100,6 +100,12 @@ curl -u username:password -F 'content=<main.go' -F filename=main.go https://your
 
 Highlighting loads highlight.js from cdnjs (pinned with subresource integrity) and is skipped for pastes over 256 KB.
 
+### Reading pastes
+
+Clicking a line number links to that line (`#L12`) and shift-clicking another selects a range (`#L12-L20`); opening such a link scrolls to the lines and highlights them. In encrypted pastes the lines follow the key: `#<key>&L12-L20`. The header shows when the paste expires and how many views are left, and keeps both current.
+
+`.md` and `.markdown` pastes open rendered, with a button to see the source; links to lines open the source. Rendering happens in the browser and treats the paste as untrusted: HTML is shown as text, only `http`, `https` and `mailto` links work, and images become links so nothing remote loads by itself. Files over 512 KB are shown as source only.
+
 ### From the command line
 
 `PUT /paste` (or a `POST` whose `Content-Type` isn't a form) takes the request body as the paste, so `curl -T` and pipes work. `PUT /paste/<name>` sets the filename; options go in the query string. The response is the view URL on one line, with the deletion URL in the `X-Deletion-URL` header:
@@ -121,6 +127,22 @@ Send `Accept: application/json` to get the JSON response above instead. Errors a
 The web UI's Text tab can encrypt a paste in the browser before uploading it (AES-GCM, 256-bit key). The server stores only the ciphertext under the name `encrypted.txt`; the real filename and the text are inside it. The key is in the link's `#fragment`, which browsers never send to the server, so whoever has the full link can read the paste and the server (or anyone with access to `UPLOAD_DIR`) can't. The server still sees the paste's size, timing, view count and the uploader's IP. Losing the link means losing the paste.
 
 Clients send the ciphertext as `content` with `encrypted=true`: unpadded base64url of `iv || ciphertext`, where the plaintext is the JSON `{"filename": "…", "content": "…"}`. Anything that isn't base64url is rejected with `400`. The viewer page decrypts with the key from the fragment.
+
+## File pages
+
+Every file has a page at `/f/<id>`, returned as `page_url` by `/upload` and `/api/files` (for pastes it is the `/p/` page). It shows the name, type, size, expiry and views left, with download and copy link buttons. The raw `url` still serves the file itself.
+
+- Images, video, audio and text up to 128 KB are previewed. Loading the page doesn't count as a view, but fetching the preview does, like opening the file directly. HTML and SVG are only offered as downloads.
+- Files with a [view limit](#view-limits) have no preview; opening or downloading them uses a view.
+- Unlimited images carry Open Graph and Twitter card tags, so chat apps show the picture when the page link is posted. Fetching it for that counts as a view too.
+
+`GET /f/<id>/status` is what open pages poll, and works for pastes too: `{"success": true, "expires_at": "…", "expires_in": 7200, "views_left": 3}`. `expires_at` is `null` for permanent files and `views_left` for unlimited ones.
+
+### Encrypted files
+
+Files can be encrypted with a password before they are uploaded and are decrypted on their `/f/` page, in the browser. The server never gets the password, the real filename or the type; it stores the ciphertext as `encrypted.bin` and sees only its size, timing and views. A forgotten password can't be recovered. With a view limit, decrypting uses one view whether or not the password is right, but the page keeps the ciphertext so further attempts cost nothing. Browsers only offer the needed cryptography over `https://` (or on `localhost`).
+
+Clients send already encrypted files with `encrypted=true`, which applies to every file in the request; any that doesn't start with `TCF1` fails the whole request with `400`. The format is `"TCF1" | 16-byte salt | 12-byte IV | AES-256-GCM ciphertext`, with the key from PBKDF2-SHA256 (600,000 rounds) over the password and salt. The plaintext is a big-endian uint32 length, that many bytes of JSON `{"name": "…", "type": "…"}`, then the file.
 
 ## View limits
 
@@ -224,7 +246,7 @@ Each link counts its clicks: `GET`s of `/s/<code>`, except the owner's.
 `GET /api/files` and `GET /api/urls` list what is stored:
 
 ```json
-{"success": true, "files": [{"hash": "…", "filename": "main.go", "extension": ".go", "upload_time": "…", "permanent": false, "ttl_seconds": 10800, "remaining_ttl": 10750, "size": 1234, "views": 3, "max_views": 0, "paste": true, "encrypted": false, "url": "/….go", "view_url": "/p/…"}]}
+{"success": true, "files": [{"hash": "…", "filename": "main.go", "extension": ".go", "upload_time": "…", "permanent": false, "ttl_seconds": 10800, "remaining_ttl": 10750, "size": 1234, "views": 3, "max_views": 0, "paste": true, "encrypted": false, "url": "/….go", "page_url": "/p/…", "view_url": "/p/…"}]}
 {"success": true, "urls": [{"short_code": "…", "original_url": "https://…", "created_time": "…", "expires_at": "…", "clicks": 5}]}
 ```
 

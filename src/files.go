@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,8 +40,8 @@ type FileRecord struct {
 	LegacyBurn bool `json:"burn,omitempty"`
 	// Paste files are text shown on the /p/ viewer page.
 	Paste bool `json:"paste,omitempty"`
-	// Encrypted pastes hold ciphertext; only the browser holding the key
-	// from the link's fragment can read them.
+	// Encrypted files hold ciphertext that only the browser can read, with
+	// the key from the link's fragment (pastes) or a password (other files).
 	Encrypted bool `json:"encrypted,omitempty"`
 	// DeleteTokenHash is the hex SHA-256 of the token in the deletion URL.
 	// Files uploaded before deletion URLs existed have none.
@@ -59,6 +60,15 @@ func (f FileRecord) expiry() time.Time {
 	return f.UploadTime.Add(time.Duration(f.TTLSeconds) * time.Second)
 }
 func (f FileRecord) ext() string { return filepath.Ext(f.FilePath) }
+
+// pagePath is the page people are sent to: the viewer for pastes, the
+// landing page for other files.
+func (f FileRecord) pagePath() string {
+	if f.Paste {
+		return "/p/" + f.Hash
+	}
+	return "/f/" + f.Hash
+}
 
 // viewsLeft is how many more times a view-limited file can be opened.
 func (f FileRecord) viewsLeft() int { return f.MaxViews - f.Views }
@@ -145,6 +155,7 @@ type uploadedFile struct {
 	Filename    string `json:"filename"`
 	Extension   string `json:"extension"`
 	URL         string `json:"url"`
+	PageURL     string `json:"page_url"`
 	DeletionURL string `json:"deletion_url"`
 }
 
@@ -296,6 +307,7 @@ func (s *Server) storeFile(r *http.Request, filename string, size int64, src io.
 		Filename:    filename,
 		Extension:   ext,
 		URL:         absoluteURL(r, "/"+hash+ext),
+		PageURL:     absoluteURL(r, rec.pagePath()),
 		DeletionURL: absoluteURL(r, "/d/"+hash+"?token="+token),
 	}, nil
 }
@@ -310,7 +322,11 @@ func storeMultipart(s *Server, r *http.Request, fh *multipart.FileHeader, opts f
 		return uploadedFile{}, &uploadFailure{http.StatusInternalServerError, "Failed to open file"}
 	}
 	defer f.Close()
-	return s.storeFile(r, fh.Filename, fh.Size, f, opts)
+	filename := fh.Filename
+	if opts.encrypted {
+		filename = encryptedFileName
+	}
+	return s.storeFile(r, filename, fh.Size, f, opts)
 }
 
 func (s *Server) uploadHandler(w http.ResponseWriter, r *http.Request) {
@@ -341,6 +357,15 @@ func (s *Server) uploadHandler(w http.ResponseWriter, r *http.Request) {
 	if f != nil {
 		fail(f)
 		return
+	}
+
+	if opts.encrypted = formBool(r, "encrypted"); opts.encrypted {
+		for _, fh := range files {
+			if !hasEncryptedMagic(fh) {
+				fail(&uploadFailure{http.StatusBadRequest, "Encrypted files must start with " + encryptedMagic})
+				return
+			}
+		}
 	}
 
 	type UploadError struct {
@@ -447,18 +472,19 @@ func (s *Server) chibisafeUploadHandler(w http.ResponseWriter, r *http.Request) 
 }
 
 // downloadHandler serves /<hash><ext>. URLs without the stored file's
-// extension don't resolve.
+// extension, if it has one, don't resolve.
 func (s *Server) downloadHandler(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/")
 	ext := filepath.Ext(name)
 	hash := strings.TrimSuffix(name, ext)
-	if ext == "" || hash == "" {
-		http.NotFound(w, r)
-		return
-	}
 	rec, ok := s.files.get(hash)
 	if !ok || rec.ext() != ext {
 		http.NotFound(w, r)
+		return
+	}
+	if rec.Encrypted && !rec.Paste && rec.MaxViews > 0 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		// The confirmation page would spend a view on ciphertext.
+		http.Redirect(w, r, rec.pagePath(), http.StatusFound)
 		return
 	}
 	if rec.MaxViews > 0 {
@@ -545,7 +571,11 @@ func (s *Server) serveLimited(w http.ResponseWriter, r *http.Request, rec FileRe
 	}
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
-		viewLimitPage(w, r.URL.Path, what, rec.viewsLeft())
+		action := r.URL.Path
+		if r.URL.Query().Get("dl") != "" {
+			action += "?dl=1"
+		}
+		viewLimitPage(w, action, what, rec.viewsLeft())
 		return
 	case http.MethodPost:
 	default:
@@ -581,14 +611,16 @@ func (s *Server) serveLimited(w http.ResponseWriter, r *http.Request, rec FileRe
 	serve(f, info, claimed.viewsLeft())
 }
 
+// contentType is the type rec is served as.
+func (f FileRecord) contentType() string {
+	if f.Paste {
+		return "text/plain; charset=utf-8"
+	}
+	return cmp.Or(mime.TypeByExtension(f.ext()), "application/octet-stream")
+}
+
 func serveContent(w http.ResponseWriter, r *http.Request, rec FileRecord, f *os.File, info os.FileInfo) {
-	contentType := mime.TypeByExtension(rec.ext())
-	if rec.Paste {
-		contentType = "text/plain; charset=utf-8"
-	}
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
+	contentType := rec.contentType()
 	mediaType, _, _ := mime.ParseMediaType(contentType)
 
 	// Only raster images and plain text render inline; anything that could
@@ -664,6 +696,7 @@ type fileInfo struct {
 	Paste        bool      `json:"paste"`
 	Encrypted    bool      `json:"encrypted"`
 	URL          string    `json:"url"`
+	PageURL      string    `json:"page_url"`
 	ViewURL      string    `json:"view_url"`
 	KeyID        string    `json:"key_id,omitempty"` // uploading API key
 }
@@ -683,6 +716,7 @@ func newFileInfo(rec FileRecord, now time.Time) fileInfo {
 		Encrypted:  rec.Encrypted,
 		URL:        "/" + rec.Hash + rec.ext(),
 		KeyID:      rec.KeyID,
+		PageURL:    rec.pagePath(),
 	}
 	info.ViewURL = info.URL
 	if rec.Paste {

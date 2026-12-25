@@ -232,7 +232,7 @@ func TestBundlePage(t *testing.T) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	if n := strings.Count(page, "<img "); n != 1 {
+	if n := strings.Count(page, `<img src="/b/`); n != 1 {
 		t.Errorf("%d thumbnails, want 1", n)
 	}
 	if strings.Contains(page, "<b>") || strings.Contains(page, "<script>alert") {
@@ -240,7 +240,7 @@ func TestBundlePage(t *testing.T) {
 	}
 	h := rec.Header()
 	csp := h.Get("Content-Security-Policy")
-	for _, want := range []string{"default-src 'none'", "script-src 'sha256-", "frame-ancestors 'none'", "form-action 'none'", "base-uri 'none'"} {
+	for _, want := range []string{"default-src 'none'", "script-src 'self';", "frame-ancestors 'none'", "form-action 'self'", "base-uri 'none'"} {
 		if !strings.Contains(csp, want) {
 			t.Errorf("CSP %q lacks %q", csp, want)
 		}

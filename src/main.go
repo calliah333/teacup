@@ -291,6 +291,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("/static/{name}", s.staticHandler)
 	mux.HandleFunc("/s/{code}", s.redirectHandler)
 	mux.HandleFunc("/p/{hash}", s.pasteViewHandler)
+	mux.HandleFunc("/f/{hash}", s.landingHandler)
+	mux.HandleFunc("/f/{hash}/status", s.fileStatusHandler)
 	mux.HandleFunc("/d/{hash}", s.deletionHandler)
 	mux.HandleFunc("/b/{id}", s.bundlePageHandler)
 	mux.HandleFunc("/b/{id}/zip", s.bundleZipHandler)

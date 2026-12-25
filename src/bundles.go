@@ -3,12 +3,9 @@ package main
 import (
 	"archive/zip"
 	"cmp"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"log"
 	"mime"
@@ -457,42 +454,27 @@ func splitExt(name string) (stem, ext string) {
 }
 
 const bundleStyle = `
-:root { --b-page: #f8fafc; --b-card: #fff; --b-text: #0f172a; --b-muted: #475569; --b-border: #e2e8f0; --b-fill: #f1f5f9; --b-primary: #2563eb; --b-on-primary: #fff; }
-.dark { color-scheme: dark; --b-page: #020817; --b-card: #0b1220; --b-text: #f8fafc; --b-muted: #94a3b8; --b-border: #1e293b; --b-fill: #1e293b; --b-primary: #3b82f6; --b-on-primary: #0b1220; }
-body { background: var(--b-page); color: var(--b-text); }
-main.bundle { box-sizing: border-box; max-width: 64rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; background: none; border: 0; }
-.bundle header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; margin-bottom: 1rem; }
+main.bundle { width: 100%; max-width: 64rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; background: none; border: 0; }
+.bundle .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; margin-bottom: 1rem; }
 .bundle h1 { margin: 0; overflow-wrap: anywhere; }
-.bundle p { margin: 0; color: var(--b-muted); }
+.bundle p { margin: 0; color: hsl(var(--muted-foreground)); }
 .bundle .note { margin-bottom: 1rem; font-size: .875rem; }
-.bundle .button { background: var(--b-primary); color: var(--b-on-primary); }
 .bundle ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: .75rem; }
-.bundle li a { display: block; height: 100%; box-sizing: border-box; overflow: hidden; background: var(--b-card); color: inherit; border: 1px solid var(--b-border); border-radius: .5rem; text-decoration: none; }
-.bundle li a:hover { border-color: var(--b-primary); }
-.bundle a:focus-visible { outline: 2px solid var(--b-primary); outline-offset: 2px; }
-.bundle .thumb { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .25rem; aspect-ratio: 4 / 3; background: var(--b-fill); color: var(--b-muted); font-size: .75rem; font-weight: 500; }
+.bundle li a { display: block; height: 100%; box-sizing: border-box; overflow: hidden; background: hsl(var(--card)); color: inherit; border: 1px solid hsl(var(--border)); border-radius: .5rem; text-decoration: none; }
+.bundle li a:hover { border-color: hsl(var(--primary)); }
+.bundle .thumb { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .25rem; aspect-ratio: 4 / 3; background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); font-size: .75rem; font-weight: 500; }
 .bundle .thumb img { width: 100%; height: 100%; object-fit: cover; }
 .bundle .info { display: block; padding: .5rem .625rem .625rem; font-size: .8125rem; line-height: 1.4; }
 .bundle .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: .875rem; font-weight: 500; }
-.bundle .meta { display: block; color: var(--b-muted); }
+.bundle .meta { display: block; color: hsl(var(--muted-foreground)); }
 `
 
-// bundleThemeScript applies the theme picked in the web UI. It is inlined
-// and allowed by its hash, so the page can run no other script.
-var bundleThemeScript, bundleCSP = func() (template.HTML, string) {
-	js := staticAssets["theme.js"].data
-	sum := sha256.Sum256(js)
-	return template.HTML("<script>" + string(js) + "</script>"),
-		"default-src 'none'; script-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'; style-src 'unsafe-inline'; img-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
-}()
-
-var bundleTmpl = template.Must(template.New("bundle").Parse(`<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow"><title>{{.Title}} · teacup</title><link rel="icon" href="/static/icon.svg">
-{{.ThemeScript}}<style>` + pageStyle + bundleStyle + `</style></head>
-<body><main class="bundle">
-<header><div><h1>{{.Title}}</h1><p>{{.Summary}}</p></div>
-{{with .ZipURL}}<a class="button" href="{{.}}" rel="nofollow">Download all{{with $.ZipSize}} ({{.}}){{end}}</a>{{end}}</header>
+var bundleTmpl = newPageTmpl("bundle", `<!DOCTYPE html>
+<html lang="en"><head><title>{{.Title}} · teacup</title>{{template "pageHead" ""}}
+<style>`+bundleStyle+`</style></head>
+<body>{{template "pageHeader"}}<main class="bundle">
+<div class="top"><div><h1>{{.Title}}</h1><p>{{.Summary}}</p></div>
+{{with .ZipURL}}<a class="button" href="{{.}}" rel="nofollow">Download all{{with $.ZipSize}} ({{.}}){{end}}</a>{{end}}</div>
 {{with .Note}}<p class="note">{{.}}</p>{{end}}
 <ul>{{range .Files}}
 <li><a href="{{.URL}}" title="{{.Name}}"><span class="thumb">
@@ -505,7 +487,7 @@ var bundleTmpl = template.Must(template.New("bundle").Parse(`<!DOCTYPE html>
 <span class="info"><span class="name">{{.Name}}</span><span class="meta">{{.Size}}</span><span class="meta">{{.Expiry}}</span>
 {{- with .Limit}}<span class="meta">{{.}}</span>{{end}}</span></a></li>{{end}}
 </ul>
-</main></body></html>`))
+</main></body></html>`)
 
 type bundleItem struct {
 	URL, Name, Thumb, Icon, Kind string
@@ -534,11 +516,10 @@ func (s *Server) bundlePageHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data := map[string]any{
-		"Title":       cmp.Or(b.Title, "Shared files"),
-		"Summary":     countNoun(len(files), "file") + ", " + formatBytes(totalSize(files)),
-		"Files":       items,
-		"Note":        zipNote(limited, encrypted, len(zipped) > 0),
-		"ThemeScript": bundleThemeScript,
+		"Title":   cmp.Or(b.Title, "Shared files"),
+		"Summary": countNoun(len(files), "file") + ", " + formatBytes(totalSize(files)),
+		"Files":   items,
+		"Note":    zipNote(limited, encrypted, len(zipped) > 0),
 	}
 	if len(zipped) > 0 {
 		data["ZipURL"] = "/b/" + b.ID + "/zip"
@@ -548,7 +529,7 @@ func (s *Server) bundlePageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", bundleCSP)
+	h.Set("Content-Security-Policy", pageCSP)
 	h.Set("Cache-Control", "no-store")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -560,7 +541,7 @@ func (s *Server) bundlePageHandler(w http.ResponseWriter, r *http.Request) {
 
 func newBundleItem(bundleID string, f FileRecord, now time.Time) bundleItem {
 	it := bundleItem{
-		URL:    "/f/" + f.Hash,
+		URL:    f.pagePath(),
 		Name:   f.Filename,
 		Icon:   "file",
 		Size:   formatBytes(f.Size),
@@ -573,7 +554,7 @@ func newBundleItem(bundleID string, f FileRecord, now time.Time) bundleItem {
 	case f.Encrypted:
 		it.Icon, it.Kind = "lock", "Encrypted"
 	case f.Paste:
-		it.URL, it.Icon = "/p/"+f.Hash, "text"
+		it.Icon = "text"
 	case hasThumb(f):
 		it.Thumb = "/b/" + bundleID + "/thumb/" + f.Hash
 	}

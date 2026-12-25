@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Builds src/static/app.css; see build.sh",
+  "devDependencies": {
+    "tailwindcss": "3.4.19"
+  }
+}

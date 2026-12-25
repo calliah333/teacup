@@ -3,3 +3,4 @@ uploads/
 .DS_Store
 config
 .env
+web/node_modules/
